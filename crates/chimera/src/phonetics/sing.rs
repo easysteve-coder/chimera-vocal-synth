@@ -579,8 +579,10 @@ fn push_tail<'a>(out: &mut LiveSegments<'a>, syl: &'a LiveSyllable, body: BodyMi
 /// Key pressed: sing the previous syllable's glide and coda if it is still sounding (legato),
 /// then this syllable's onset, then its vowel held open-ended. Every gesture gets `tag`; the
 /// pitch and vibrato get `tag + 1`, so a melisma can change pitch without ending the vowel.
-/// Appends to `out`.
-pub fn plan_note_on_into(syl: &LiveSyllable, midi: f64, o: &LiveNoteOn, out: &mut Vec<Gesture>) {
+/// Appends to `out`. Returns where the held vowel's segment starts (s, relative to the gestures'
+/// time origin): a caller that knows the note in advance starts the plan this much earlier, so the
+/// vowel lands on the note.
+pub fn plan_note_on_into(syl: &LiveSyllable, midi: f64, o: &LiveNoteOn, out: &mut Vec<Gesture>) -> f64 {
     let hz = midi_to_hz(midi);
     let mut segs = LiveSegments::new();
     if let Some((from, from_midi)) = &o.legato_from {
@@ -599,6 +601,7 @@ pub fn plan_note_on_into(syl: &LiveSyllable, midi: f64, o: &LiveNoteOn, out: &mu
         g.tag = Some(if g.targets.has(ControlKey::F0) { o.tag + 1.0 } else { o.tag });
     }
     out.push(vibrato_gesture(timing.last.0, timing.last.1, o.vibrato, Some(o.tag + 1.0)));
+    timing.last.0
 }
 
 /// Melisma, live: the held vowel moves to a new pitch (release tag + 1 first). Appends to `out`.

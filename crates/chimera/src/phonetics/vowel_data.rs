@@ -99,5 +99,8 @@ pub static VOWELS: &[VowelRef] = &[
     // Google FLEURS fi_fi 40-sentence Praat median: male 699/1211/2565 Hz, female 755/1332/2694 Hz).
     // Hillenbrand's American /ɑ/ ("hod") is much fronter (female F2=1552 Hz, +220 Hz too front).
     // Key is ɑ + U+0320 (retracted), leaving English /ɑ/ untouched.
+    // German short i ("Kinder", "bitte"): centralised against English "hid" (F2 2034, F3 2684 Hz,
+    // heard as too sharp); chosen by ear from three steps, F2 -230 Hz. Key is ɪ + U+0308.
+    vref("ɪ̈", "German short i (Kinder)", [410.0, 1800.0, 2450.0], None, None, false, 0.2, 0.35),
     vref("ɑ̠", "Finnish a (open back)", [700.0, 1180.0, 2550.0], Some([790.0, 1340.0, 2700.0]), None, false, 1.0, 0.95),
 ];

@@ -14,7 +14,7 @@ use chimera::phonetics::sing::{self, MelismaOptions, NoteOnOptions, SongOptions,
 use chimera::phonetics::english::EnglishG2P;
 use chimera::phonetics::mandarin::MandarinLexicon;
 use chimera::phonetics::syllables::{Lang, lyrics_in};
-use chimera::phonetics::{Segment, Syllable, finnish, ipa, songs, turkish, vowel_data};
+use chimera::phonetics::{Segment, Syllable, finnish, german, ipa, songs, turkish, vowel_data};
 use chimera::voice::human_airway::HumanAirway;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -140,6 +140,7 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
         // Turkish and Finnish need no dictionary: their spelling rules are the G2P
         "trPhrases" => to_json(&turkish::to_phrases(&arg::<String>(req, "text")?)),
         "fiPhrases" => to_json(&finnish::to_phrases(&arg::<String>(req, "text")?)),
+        "dePhrases" => to_json(&german::to_phrases(&arg::<String>(req, "text")?)),
         // ---------------------------------------------------------------- creatures
         "creaturePreview" => {
             let id: String = arg(req, "id")?;

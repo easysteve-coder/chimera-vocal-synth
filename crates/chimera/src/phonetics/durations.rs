@@ -20,7 +20,7 @@ fn table(ipa: &str) -> Option<(f64, f64)> {
     Some(match ipa {
         // vowels
         "i" => (155.0, 55.0),
-        "ɪ" => (135.0, 40.0),
+        "ɪ" | "ɪ̈" => (135.0, 40.0),
         "e" => (190.0, 70.0),
         "eɪ" => (190.0, 70.0),
         "ɛ" => (150.0, 70.0),
@@ -56,6 +56,10 @@ fn table(ipa: &str) -> Option<(f64, f64)> {
         "ɯ" => (135.0, 40.0),
         // Finnish diphthongs (shared duration before `plan_timed` splits them 55/45 in speech)
         "ie" | "ʊɔ" | "yœ" | "ɑ̠i" | "ɑ̠u̝" | "oi" | "ou̝" | "æ̞i" | "œi" | "u̝i" | "yi" | "æ̞y" | "œy" | "eu̝" | "iu̝" | "ey" | "iy" => (230.0, 120.0),
+        // German vowels into a vocalised r (one nucleus, as long as a diphthong)
+        "iɐ" | "ɪɐ" | "ɪ̈ɐ" | "eɐ" | "ɛɐ" | "aɐ" | "oɐ" | "ɔɐ" | "uɐ" | "ʊɐ" | "yɐ" | "øɐ" | "œɐ" | "u̝ɐ" | "ʊ̠ɐ" => (230.0, 120.0),
+        "ɑɪ" => (250.0, 150.0),
+        "ɑ̠ʊ̠" => (240.0, 100.0),
         // consonants
         "p" => (85.0, 50.0),
         "t" | "t̪" => (75.0, 50.0),

@@ -101,6 +101,26 @@ pub fn expand(ipa: &str) -> Option<&'static [&'static str]> {
         "iu̝" => &["i", "u̝"],
         "ey" => &["e", "y"],
         "iy" => &["i", "y"],
+        // German's vocalised r after a vowel: a falling diphthong into [ɐ] ("der" [deɐ], "Wort" [vɔɐt])
+        "iɐ" => &["i", "ɐ"],
+        "ɪɐ" => &["ɪ", "ɐ"],
+        // German's own short i (`irr`, `Wirt`)
+        "ɪ̈ɐ" => &["ɪ̈", "ɐ"],
+        "eɐ" => &["e", "ɐ"],
+        "ɛɐ" => &["ɛ", "ɐ"],
+        "aɐ" => &["a", "ɐ"],
+        "oɐ" => &["o", "ɐ"],
+        "ɔɐ" => &["ɔ", "ɐ"],
+        "uɐ" => &["u", "ɐ"],
+        "ʊɐ" => &["ʊ", "ɐ"],
+        "yɐ" => &["y", "ɐ"],
+        "øɐ" => &["ø", "ɐ"],
+        "œɐ" => &["œ", "ɐ"],
+        "u̝ɐ" => &["u̝", "ɐ"],
+        // German's ei and au, from its central a
+        "ɑɪ" => &["ɑ", "ɪ"],
+        "ɑ̠ʊ̠" => &["ɑ̠", "ʊ̠"],
+        "ʊ̠ɐ" => &["ʊ̠", "ɐ"],
         "ɚ" => &["ɝ"],
         // rising diphthongs: a short close glide into the main vowel (Mandarin's medials: 话 ua,
         // 天 iɛ, 学 yɛ), written as one nucleus so the glide sings on the beat, inside the note

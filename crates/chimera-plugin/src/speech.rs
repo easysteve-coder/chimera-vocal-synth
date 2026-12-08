@@ -4,6 +4,8 @@
 use chimera::anatomy::human::BodyMix;
 use chimera::engine::default_f0;
 use chimera::phonetics::english::{EnglishG2P, Phrase};
+use chimera::phonetics::syllables::{Lang, by_lang_tags};
+use chimera::phonetics::{finnish, german, turkish};
 use chimera::phonetics::ipa::tokenize_ipa;
 use chimera::phonetics::planner::{PhraseInput, PlanOptions, plan_phrases};
 use chimera::phonetics::{Intonation, Plan};
@@ -46,13 +48,44 @@ fn plan(text: &str, phrases: Vec<Phrase>, body: BodyMix, rate: f64, english_spee
     SpokenLine { text: text.to_string(), phrases, plan }
 }
 
-/// Every line of the text with something to say. Allocates: not on the audio thread.
-pub fn plan_lines(s: &SpeechSettings, body: BodyMix, g2p: &EnglishG2P) -> Vec<SpokenLine> {
+/// Every line of the text with something to say, words read as `lang` (as on the website). Allocates:
+/// not on the audio thread.
+pub fn plan_lines(s: &SpeechSettings, lang: Lang, body: BodyMix, g2p: &EnglishG2P) -> Vec<SpokenLine> {
     let mut lines = Vec::new();
+    // a language tag (`{de}`, `{en}` ...) holds until the next one, across lines
+    let mut lang = lang;
     for line in s.text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-        let phrases = if s.ipa { ipa_phrases(line) } else { g2p.to_phrases(line) };
+        let (phrases, english) = if s.ipa {
+            (ipa_phrases(line), true)
+        } else {
+            let mut phrases = Vec::new();
+            let mut english = false;
+            for (l, part) in by_lang_tags(line, lang) {
+                lang = l;
+                // a tag at the end only sets the language for the lines after it
+                if part.trim().is_empty() {
+                    continue;
+                }
+                english |= l == Lang::En;
+                let mut more = match l {
+                    Lang::En => g2p.to_phrases(&part),
+                    Lang::Tr => turkish::to_phrases(&part),
+                    Lang::Fi => finnish::to_phrases(&part),
+                    Lang::De => german::to_phrases(&part),
+                };
+                // the switch itself is no pause; punctuation before it keeps its own
+                if !part.trim_end().ends_with(|c: char| ".,;:!?".contains(c)) {
+                    if let Some(p) = more.last_mut() {
+                        p.pause = 0.0;
+                    }
+                }
+                phrases.extend(more);
+            }
+            (phrases, english)
+        };
         if !phrases.is_empty() {
-            lines.push(plan(line, phrases, body, s.rate, true));
+            let shown = if s.ipa { line.to_string() } else { by_lang_tags(line, lang).into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("") };
+            lines.push(plan(&shown, phrases, body, s.rate, english));
         }
     }
     lines

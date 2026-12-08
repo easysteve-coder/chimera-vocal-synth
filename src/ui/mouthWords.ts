@@ -3,7 +3,7 @@
  * the lips as it sounds. When the next one starts, it shrinks, dims and flies up and away, so a
  * fast scat run leaves a short trail instead of a pile-up.
  */
-import { hfont, label, LABEL_MIN, labelWidth, seg } from "./render/vector.ts";
+import { label, LABEL_MIN, labelFont, labelWidth, seg } from "./render/vector.ts";
 import type { OverlayFn } from "./components/AnatomyView.tsx";
 import type { FaceView } from "./render/anatomy.ts";
 
@@ -69,7 +69,7 @@ export function mouthWords(
       const age = left === null ? 0 : clock - left;
       const u = Math.min(1, age / FADE);
       const text = wd.text.toUpperCase();
-      ctx.font = hfont(base, "m");
+      ctx.font = labelFont(base, "m");
       const wide = ctx.measureText(text).width * 1.08;
       // label() draws nothing under LABEL_MIN: a word that wouldn't fit in front of the mouth even
       // at that size goes under the chin, where the whole width is free

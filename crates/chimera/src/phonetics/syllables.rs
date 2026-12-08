@@ -19,6 +19,7 @@ use super::korean::Korean;
 use super::mandarin::{Mandarin, MandarinLexicon, Pinyin};
 use super::russian::Russian;
 use super::finnish::Finnish;
+use super::german::German;
 use super::turkish::Turkish;
 use super::planner::is_vowel;
 use super::{Segment, Syllable};
@@ -344,6 +345,7 @@ pub enum Lang {
     En,
     Tr,
     Fi,
+    De,
 }
 
 /// Lyrics → sung syllables through every built-in front end, with Latin script read as `lang`:
@@ -352,6 +354,67 @@ pub enum Lang {
 /// lexicon (empty: Han characters are skipped). The one list the app, the wasm engine and the CLI
 /// all read lyrics through, so a new front end can't be missing from one of them.
 pub fn lyrics_in(text: &str, g2p: &impl WordSource, zh: &MandarinLexicon, lang: Lang) -> Vec<Syllable> {
+    let parts: Vec<_> = by_lang_tags(text, lang).into_iter().filter(|(_, t)| !t.trim().is_empty()).collect();
+    let mut out = Vec::new();
+    for (i, (lang, part)) in parts.iter().enumerate() {
+        let mut syls = lyrics_one(part, g2p, zh, *lang);
+        // a switch of language mid-sentence isn't the end of a phrase; punctuation before it is
+        let open = !part.trim_end().ends_with(|c: char| ".,;:!?".contains(c));
+        if i + 1 < parts.len() && open {
+            if let Some(last) = syls.last_mut() {
+                last.phrase_end = false;
+            }
+        }
+        out.append(&mut syls);
+    }
+    out
+}
+
+/// The text cut where a language tag switches its language: `{de}ich liebe {en}open source`.
+/// The tags are `{en}`, `{de}`, `{tr}` and `{fi}`, in any case; the language holds until the next
+/// tag (across lines too). A brace that isn't a tag stays in the text; a tag at the end gives an
+/// empty last part, so the language it sets carries on.
+pub fn by_lang_tags(text: &str, lang: Lang) -> Vec<(Lang, String)> {
+    let mut parts: Vec<(Lang, String)> = Vec::new();
+    let mut cur = (lang, String::new());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let tag = rest[open + 1..].find('}').and_then(|close| {
+            let name = rest[open + 1..open + 1 + close].trim().to_ascii_lowercase();
+            let l = match name.as_str() {
+                "en" => Lang::En,
+                "de" => Lang::De,
+                "tr" => Lang::Tr,
+                "fi" => Lang::Fi,
+                _ => return None,
+            };
+            Some((l, open + 2 + close))
+        });
+        match tag {
+            Some((l, end)) => {
+                cur.1.push_str(&rest[..open]);
+                if !cur.1.trim().is_empty() {
+                    parts.push(std::mem::take(&mut cur));
+                }
+                cur = (l, String::new());
+                rest = &rest[end..];
+            }
+            None => {
+                cur.1.push_str(&rest[..=open]);
+                rest = &rest[open + 1..];
+            }
+        }
+    }
+    cur.1.push_str(rest);
+    // a tag at the end still switches: kept, empty, for whoever reads on (the next line)
+    let switched = parts.last().map_or(cur.0 != lang, |p| p.0 != cur.0);
+    if !cur.1.trim().is_empty() || parts.is_empty() || switched {
+        parts.push(cur);
+    }
+    parts
+}
+
+fn lyrics_one(text: &str, g2p: &impl WordSource, zh: &MandarinLexicon, lang: Lang) -> Vec<Syllable> {
     match lang {
         Lang::En => read_lyrics(text, &[&Pinyin, &English(g2p), &Korean, &Russian, &Japanese, &Mandarin(zh)]),
         Lang::Tr => read_lyrics(text, &[&Pinyin, &Turkish, &Korean, &Russian, &Japanese, &Mandarin(zh)]),
@@ -360,6 +423,10 @@ pub fn lyrics_in(text: &str, g2p: &impl WordSource, zh: &MandarinLexicon, lang: 
             let mut out = read_lyrics(&nfc, &[&Pinyin, &Finnish, &Korean, &Russian, &Japanese, &Mandarin(zh)]);
             super::finnish::adjust_boundaries(&mut out);
             out
+        }
+        Lang::De => {
+            let nfc = super::german::normalize_nfc(text);
+            read_lyrics(&nfc, &[&Pinyin, &German, &Korean, &Russian, &Japanese, &Mandarin(zh)])
         }
     }
 }

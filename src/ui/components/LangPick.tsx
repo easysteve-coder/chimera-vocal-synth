@@ -5,6 +5,7 @@ const LANGS: { value: Lang; label: string; name: string }[] = [
   { value: "en", label: "EN", name: "English" },
   { value: "tr", label: "TR", name: "Turkish" },
   { value: "fi", label: "FI", name: "Finnish" },
+  { value: "de", label: "DE", name: "German" },
 ];
 
 /** The language typed words are read in: language chips for a screen's tools. `off` lights none (IPA input). */
