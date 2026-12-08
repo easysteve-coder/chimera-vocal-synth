@@ -5,10 +5,10 @@
 use super::human_airway::HumanAirway;
 use crate::airway::decimator::Decimator;
 use crate::anatomy::geom::Vec2;
-use crate::anatomy::human::{ArticKey, ArticPatch, BODY_MALE, HumanBody, N_ARTIC};
+use crate::anatomy::human::{ArticKey, ArticPatch, BODY_MALE, HumanArtic, HumanBody, N_ARTIC};
 use crate::control::articulators::ArticulatorBank;
 use crate::control::score::{Blended, ControlKey, Gesture, GestureScore, Label, N_CONTROL};
-use crate::math::{PI, clamp, exp, js_max, js_min, js_sign, js_trunc_i32, pow, sqrt, tanh};
+use crate::math::{PI, clamp, exp, js_max, js_min, js_sign, js_trunc_i32, pow, smoothstep, sqrt, tanh, log2};
 use crate::physics::CM_H2O;
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,29 @@ pub struct VoiceSource {
     /// the model can, so there is little room to darken and a lot to brighten.
     #[serde(default = "default_brightness")]
     pub brightness: f64,
+    /// The four ways of singing, each 0..1 and mixed on top of the voice above (see `Style`):
+    /// whisper (the folds apart, no vibration, the breath's noise only)
+    #[serde(default)]
+    pub whisper: f64,
+    /// falsetto (thin folds: a long open phase, a soft, incomplete closure, few overtones)
+    #[serde(default)]
+    pub falsetto: f64,
+    /// belting (chest voice driven hard: more breath, a long closed phase, a raised larynx, twang)
+    #[serde(default)]
+    pub belt: f64,
+    /// scream (belting overdriven: the false folds join in, beating at half the rate)
+    #[serde(default)]
+    pub scream: f64,
+    /// chaos 0..1: the true folds' vibration broken up (period doubling, then chaos: the
+    /// glottis's bifurcation map), a rasp mixed in by hand. A pulse model can't turn aperiodic by
+    /// itself as real folds do in a maximal shout (Lagier et al. 2017); this does it in the model's
+    /// vibration, not in the sound.
+    #[serde(default)]
+    pub chaos: f64,
+    /// growl 0..1: the aryepiglottic folds at the epilarynx's rim vibrate with the true folds,
+    /// over a lowered larynx, a narrowed laryngeal inlet and a dropped jaw (see `Style`)
+    #[serde(default)]
+    pub growl: f64,
 }
 
 fn default_brightness() -> f64 {
@@ -48,13 +71,108 @@ fn default_brightness() -> f64 {
 
 /// `pressure` 7.2 holds what the folds read in vowels, 7.1-7.2 cmH₂O, once the lungs' port stopped taking
 /// its 0.8 (hill-climb log, experiment 30).
-pub const DEFAULT_SOURCE: VoiceSource = VoiceSource { f0: 110.0, glide: 0.06, pressure: 7.2, breathiness: 0.15, tension: 0.5, fry: 0.0, roughness: 0.1, vibrato_depth: 0.0, vibrato_rate: 6.0, drift: 5.0, voiced: true, brightness: 0.25 };
+pub const DEFAULT_SOURCE: VoiceSource = VoiceSource { f0: 110.0, glide: 0.06, pressure: 7.2, breathiness: 0.15, tension: 0.5, fry: 0.0, roughness: 0.1, vibrato_depth: 0.0, vibrato_rate: 6.0, drift: 5.0, voiced: true, brightness: 0.25, whisper: 0.0, falsetto: 0.0, belt: 0.0, scream: 0.0, chaos: 0.0, growl: 0.0 };
 
 /// Vocal effort from the lung pressure (cmH₂O). The folds read 0.8 less than the lungs while the
 /// lungs' port took its share, so `(lungs − 3)/10` was this law on the same folds' pressure. The port's fix
 /// moves neither the folds' pressure nor their effort (hill-climb log, experiment 32).
+///
+/// Past 12.2 cmH₂O (effort 1) it grows on with every doubling of the pressure, by 0.45 up to 2 (about
+/// 55 cmH₂O): a shouted or screamed voice's folds close faster and stay shut longer the harder they
+/// are blown (speed quotient up, open quotient down; Sundberg, Titze), so its overtones keep rising
+/// over the fundamental instead of the voice only getting louder.
 fn effort_at(pressure: f64) -> f64 {
-    clamp((pressure.abs() - 2.2) / 10.0, 0.0, 1.0)
+    let p = pressure.abs();
+    if p <= 12.2 {
+        clamp((p - 2.2) / 10.0, 0.0, 1.0)
+    } else {
+        js_min(2.0, 1.0 + 0.45 * log2(p / 12.2))
+    }
+}
+
+/// The false folds in a scream: how far their swing reaches the gap (0 → full, over this span of
+/// the dial), and how strongly the glottal pulse pumps them (0.92 locks them at half the rate at
+/// any pitch; reached at half the dial). Set by measurement (tests/voice_styles.rs).
+const VF_DEPTH: (f64, f64) = (0.1, 0.6);
+const VF_PUMP: f64 = 0.92;
+/// A full scream's breath: the lungs' pressure x (1 + this), at most the cap (cmH₂O): 9 cmH₂O
+/// become about 32, within rock distortion's 20-43 (Zangger Borch et al. 2004); chosen by ear.
+const SCREAM_PRESS: (f64, f64) = (2.6, 45.0);
+/// How far (cm) a full belt on a high note opens the jaw beyond the vowel's own opening.
+const BELT_JAW: f64 = 1.0;
+/// A full growl's breath (lungs x (1 + this)) and how far its jaw drops past the vowel (cm).
+const GROWL_PRESS: f64 = 1.0;
+const GROWL_JAW: f64 = 0.6;
+/// The self-oscillating folds' rate at tension 1 (Hz, about: Ishizaka & Flanagan's values).
+const TM_RATE: f64 = 150.0;
+/// The aryepiglottic folds' tuning against the glottal rate.
+const AE_RATIO: f64 = 0.5;
+/// How far a full growl's aryepiglottic sphincter narrows the inlet's rim (a share of its area):
+/// the folds drawn toward the epiglottis, so their swing throttles the flow as the false folds'
+/// does in a scream.
+const AE_NARROW: f64 = 0.8;
+
+/// What the four ways of singing (whisper, falsetto, belt, scream; each 0..1) do to the folds,
+/// the breath and the larynx, each on its own and mixed by adding. Every amount moves its targets
+/// smoothly from 0, so a dial (or an automation curve) morphs from one way to the next.
+///
+/// - Whisper: the folds held apart at the cartilages (the "whisper triangle", ~0.15 cm² in men),
+///   which stops their vibration; the false folds narrow a little (Tsunoda et al. 1997), and the
+///   breath is softer.
+/// - Falsetto: only the folds' thin edges vibrate (cricothyroid, little thyroarytenoid): the
+///   open phase grows to ~0.8, the pulse turns symmetric, the closure soft and often incomplete
+///   (a gap behind the folds, wider as the voice is breathier), the excursion smaller (Titze,
+///   Principles of Voice Production). The larynx stays where it is: its height in falsetto varies
+///   from singer to singer (Henrich Bernardoni et al. 2014).
+/// - Belt: chest voice at high pressure with a closed quotient over 0.5, an abrupt closure, the
+///   larynx raised and the epilarynx narrowed (twang), which lifts the 2-4 kHz band, and the mouth
+///   opened wider the higher the note (see `styled`; Sundberg, Thalén & Popeil 2012; Bourne &
+///   Garnier 2012).
+/// - Scream: a rock scream ("distortion"): the breath at 20-43 cmH₂O (Zangger Borch et al. 2004),
+///   the larynx raised, and the false folds narrowed and vibrating with the true ones. They are
+///   their own oscillator in the epilarynx (`VentricularFolds`), tuned to half the glottal rate and
+///   pumped by the pressure pulses under them: swinging from about a third of the dial, nearly
+///   shutting on every other pulse from half of it. More rasp, the true folds' own break-up, is
+///   the separate Chaos dial (`VoiceSource::chaos`).
+///
+/// Nothing is added that the model doesn't make: no extra noise, chaos or jitter. A whisper's and a
+/// scream's noise is the airway's turbulence from the flow, their irregularity the mechanics.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Style {
+    pub whisper: f64,
+    pub falsetto: f64,
+    pub belt: f64,
+    pub scream: f64,
+    pub growl: f64,
+}
+
+impl Style {
+    /// the dials' values, each held to 0..1; anything not a number counts as 0
+    pub fn of(s: &VoiceSource) -> Self {
+        let f = |x: f64| if x.is_finite() { clamp(x, 0.0, 1.0) } else { 0.0 };
+        Style { whisper: f(s.whisper), falsetto: f(s.falsetto), belt: f(s.belt), scream: f(s.scream), growl: f(s.growl) }
+    }
+    /// the lung pressure's factor: belting and screaming push, whispering and falsetto hold back
+    pub fn drive(&self) -> f64 {
+        (1.0 + 1.0 * self.belt + SCREAM_PRESS.0 * self.scream + GROWL_PRESS * self.growl) * (1.0 - 0.2 * self.whisper) * (1.0 - 0.1 * self.falsetto)
+    }
+    /// larynx height (cm, + raised), epilarynx (twang) and false-fold narrowing added to the posture
+    pub fn larynx(&self) -> f64 {
+        0.7 * self.belt + 0.9 * self.scream - 0.6 * self.growl
+    }
+    pub fn epilarynx(&self) -> f64 {
+        0.45 * self.belt + 0.35 * self.scream + 0.7 * self.growl
+    }
+    pub fn ventricular(&self) -> f64 {
+        0.3 * self.whisper + 1.0 * self.scream + 0.5 * self.growl
+    }
+    /// how much of the vibrato a way of singing keeps: a growl's clamped larynx holds none
+    pub fn vibrato_kept(&self) -> f64 {
+        1.0 - self.growl
+    }
+    pub fn is_neutral(&self) -> bool {
+        self.whisper == 0.0 && self.falsetto == 0.0 && self.belt == 0.0 && self.scream == 0.0 && self.growl == 0.0
+    }
 }
 
 /// `Partial<VoiceSource>`.
@@ -85,6 +203,18 @@ pub struct SourcePatch {
     pub voiced: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brightness: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub whisper: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub falsetto: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub belt: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scream: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chaos: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub growl: Option<f64>,
 }
 
 impl SourcePatch {
@@ -96,13 +226,13 @@ impl SourcePatch {
         macro_rules! set {
             ($($f:ident),*) => { $( if let Some(x) = self.$f { s.$f = x; } )* };
         }
-        set!(f0, glide, pressure, breathiness, tension, fry, roughness, vibrato_depth, vibrato_rate, drift, voiced, brightness);
+        set!(f0, glide, pressure, breathiness, tension, fry, roughness, vibrato_depth, vibrato_rate, drift, voiced, brightness, whisper, falsetto, belt, scream, chaos, growl);
     }
     pub fn merge(&mut self, o: &SourcePatch) {
         macro_rules! set {
             ($($f:ident),*) => { $( if o.$f.is_some() { self.$f = o.$f; } )* };
         }
-        set!(f0, glide, pressure, breathiness, tension, fry, roughness, vibrato_depth, vibrato_rate, drift, voiced, brightness);
+        set!(f0, glide, pressure, breathiness, tension, fry, roughness, vibrato_depth, vibrato_rate, drift, voiced, brightness, whisper, falsetto, belt, scream, chaos, growl);
     }
     pub fn from_source(s: &VoiceSource) -> Self {
         SourcePatch {
@@ -118,6 +248,12 @@ impl SourcePatch {
             drift: Some(s.drift),
             voiced: Some(s.voiced),
             brightness: Some(s.brightness),
+            whisper: Some(s.whisper),
+            falsetto: Some(s.falsetto),
+            belt: Some(s.belt),
+            scream: Some(s.scream),
+            chaos: Some(s.chaos),
+            growl: Some(s.growl),
         }
     }
 }
@@ -204,6 +340,41 @@ pub struct HumanVoice {
     pub fs: f64,
     pub airway: HumanAirway,
     pub glottis: crate::sources::glottis::ParametricGlottis,
+    /// the ventricular folds, vibrating in a scream
+    pub vf: crate::sources::valves::VentricularFolds,
+    /// how much they take part, 0..1 (from `Style`)
+    vf_drive: f64,
+    vf_pump: f64,
+    /// the aryepiglottic folds (a growl): the same kind of valve at the epilarynx's rim
+    pub ae: crate::sources::valves::VentricularFolds,
+    ae_drive: f64,
+    ae_pump: f64,
+    /// the inlet's rim narrowed by the growl's sphincter (a factor on its area, 1 open)
+    ae_rim: f64,
+    /// self-oscillating true folds, which a growl hands the voice to (weight `tm_w`, 0..1); their
+    /// tension follows the sung pitch like a singer's ear (`tm_params.q`, in `control`)
+    pub tm: crate::sources::two_mass::TwoMassFolds,
+    pub tm_params: crate::sources::two_mass::TwoMassParams,
+    tm_w: f64,
+    /// how far the voice is voiced for the folds (smoothed, 0..1)
+    tm_on: f64,
+    /// the last cycle counted, and the mean period so far
+    tm_seen: u64,
+    tm_avg: f64,
+    /// the rim's narrowing as it has glided so far (per sample, toward `ae_rim`)
+    ae_rim_now: f64,
+    ae_rim_coef: f64,
+    /// how far a belt's jaw may open past the vowel, carrying the tongue (0..1): not while the
+    /// tongue makes a closure or a narrow channel at the roof (see `update_carry_gate`)
+    carry_gate: f64,
+    /// the way of singing as the body follows it (two 50 ms lags), so a dial turned or an
+    /// automation step doesn't jump the folds, the larynx or the breath
+    style_now: Style,
+    /// the first of `style_now`'s two lags
+    style_mid: Style,
+    /// the breath's factor from the way of singing, following `style_now.drive()`
+    drive_now: f64,
+    /// the glottal noise gain before the way of singing scaled it, while it does
     pub artic: ArticulatorBank,
     pub source: VoiceSource,
     dec: Decimator,
@@ -278,6 +449,25 @@ impl HumanVoice {
             fs,
             airway,
             glottis: crate::sources::glottis::ParametricGlottis::new(fs),
+            vf: crate::sources::valves::VentricularFolds::new(fs),
+            vf_drive: 0.0,
+            vf_pump: 0.0,
+            ae: crate::sources::valves::VentricularFolds::new(fs),
+            ae_drive: 0.0,
+            ae_pump: 0.0,
+            ae_rim: 1.0,
+            tm: crate::sources::two_mass::TwoMassFolds::new(fs),
+            tm_params: crate::sources::two_mass::TwoMassParams { q: 1.0, asym: 1.0, length: 1.4 * body.fold_length * body.scale, rest: 0.0 },
+            tm_w: 0.0,
+            tm_on: 0.0,
+            tm_seen: 0,
+            tm_avg: 0.0,
+            ae_rim_now: 1.0,
+            ae_rim_coef: 1.0 - exp(-1.0 / (0.005 * fs)),
+            carry_gate: 0.0,
+            style_now: Style::default(),
+            style_mid: Style::default(),
+            drive_now: 1.0,
             artic: ArticulatorBank::new(),
             source: DEFAULT_SOURCE,
             dec: Decimator::new(m),
@@ -381,19 +571,32 @@ impl HumanVoice {
         let k2 = self.airway.body.scale * self.airway.body.scale;
         // the pulse's peak area is the vibrating fold's length by how far its edge swings
         let body = self.airway.body;
-        g.amplitude = 0.17 * body.fold_length * body.scale * (if s.voiced { 1.0 } else { 0.0 });
+        // the way of singing as the body has reached it so far (`style_now`, moved in `control`)
+        let st = self.style_now;
+        // falsetto's thin edges swing less far; a whisper's folds don't swing at all
+        g.amplitude = 0.17 * body.fold_length * body.scale * (if s.voiced { 1.0 } else { 0.0 }) * (1.0 - 0.3 * st.falsetto) * ((1.0 - st.whisper).sqrt());
         // A source change in the middle of a scored note keeps what the score has put on the
         // abduction, the vibrato and the effort (the control step sets them again): dropping them
         // until that step made a stream of changes (aftertouch) crackle.
         let scored = g.abduction - self.base_abduction;
-        self.base_abduction = (if s.voiced { 0.1 * s.breathiness * s.breathiness } else { 0.2 + 0.1 * s.breathiness }) * k2;
+        let voiced_ab = if s.voiced { 0.1 * s.breathiness * s.breathiness } else { 0.2 + 0.1 * s.breathiness };
+        // a whisper opens toward the unvoiced posture; the adduction gate stops the vibration on the way
+        let whisper_ab = 0.26 + 0.1 * s.breathiness;
+        self.base_abduction = (voiced_ab + st.whisper * js_max(0.0, whisper_ab - voiced_ab)) * k2;
         g.abduction = self.base_abduction + scored;
         self.base_closure = 0.0;
         // Most voices, women's and trained singers' included, leave a small posterior gap between
         // the arytenoids through the closed phase (Södersten & Lindestad 1990). It leaks a little
         // air and damps the tract, which lifts H1 and the band below 500 Hz.
-        g.chink = (0.008 + 0.03 * s.breathiness) * k2;
-        g.open_quotient = 0.78 - 0.36 * s.tension + body.open_phase;
+        // falsetto often leaves a gap along the folds' whole length (incomplete closure)
+        // falsetto's thin folds leave the gap behind them open wider, as far as the voice is breathy
+        // (a clean head voice closes; Henrich 2005)
+        g.chink = (0.008 + 0.03 * s.breathiness * (1.0 + 1.5 * st.falsetto)) * k2;
+        // falsetto's long open phase; belting's and screaming's long closed one
+        let oq = 0.78 - 0.36 * s.tension + body.open_phase;
+        let shift = 0.22 * st.falsetto - 0.22 * st.belt - 0.15 * st.scream;
+        // kept in 0.3..0.95 only where a way of singing moves it (a plain voice is as it was)
+        g.open_quotient = if shift == 0.0 { oq } else { clamp(oq + shift, 0.3, 0.95) };
         // Zhang 2016 (JASA 139, 1493, table II): closed quotient −0.0247 per degree of resting angle, in a 3D
         // model whose 0-4° open 0-10.1 mm². It's secondary there to the folds' thickness (hill-climb log, experiment 32)
         g.open_with_abduction = 0.98;
@@ -405,25 +608,83 @@ impl HumanVoice {
         // the model allows, 1 about as abruptly as a pressed voice.
         let bright = s.brightness - DEFAULT_SOURCE.brightness;
         let by_tension = 0.4 * s.tension + 1.375 * js_max(0.0, s.tension - 0.6);
-        g.closure_sharpness = clamp(by_tension + 0.8 * bright, 0.0, 1.0);
-        g.skew = 0.56 + 0.16 * s.tension + 0.2 * bright;
+        let sharp = clamp(by_tension + 0.8 * bright, 0.0, 1.0);
+        // belting and screaming close abruptly; falsetto closes softly whatever else is asked
+        let sharp = sharp + (1.0 - sharp) * clamp(0.55 * st.belt + 0.7 * st.scream, 0.0, 1.0);
+        g.closure_sharpness = sharp * (1.0 - 0.85 * st.falsetto);
+        let skew = 0.56 + 0.16 * s.tension + 0.2 * bright + 0.08 * st.belt + 0.1 * st.scream;
+        g.skew = skew + (0.52 - skew) * st.falsetto;
         g.fry = s.fry;
         // Jitter of a healthy, trained voice at the default roughness (0.1): about 0.45 %, well
         // under the clinical threshold (MDVP: 1.04 %).
         g.jitter = 0.0021 + 0.0245 * s.roughness;
         g.shimmer = 0.02 + 0.22 * s.roughness;
         g.diplophonia = if s.roughness > 0.5 { (s.roughness - 0.5) * 1.4 } else { 0.0 };
+        // the false folds take part from a tenth of a scream on (their swing's reach), pumped from a
+        // tenth to half (their drive), so they swing from about a third (`VentricularFolds`)
+        self.vf_drive = smoothstep(VF_DEPTH.0, VF_DEPTH.1, st.scream);
+        g.chaos = if s.chaos.is_finite() { clamp(s.chaos, 0.0, 1.0) } else { 0.0 };
+        // In a growl the true folds swing by themselves (`TwoMassFolds`): driven by the air between
+        // them, and so loaded by everything above, the epilarynx narrowed and the folds at its rim
+        // slapping shut (Moisik, Esling & Crevier-Buchman 2010: aryepiglottic vibration drives
+        // an alternating vocal-fold pattern). They take over from the drawn pulse over the first
+        // third of the dial.
+        self.tm_w = smoothstep(0.0, 0.3, st.growl);
+        self.vf_pump = VF_PUMP * smoothstep(0.1, 0.5, st.scream);
+        // a growl: the aryepiglottic folds, the same kind of valve at the rim of the laryngeal
+        // inlet, take part and swing at half the rate the same way (Sakakibara et al. 2004)
+        self.ae_drive = smoothstep(VF_DEPTH.0, VF_DEPTH.1, st.growl);
+        self.ae_pump = VF_PUMP * smoothstep(0.1, 0.5, st.growl);
+        self.ae_rim = 1.0 - AE_NARROW * smoothstep(0.0, 0.5, st.growl);
+        // No noise, chaos or jitter is added for a way of singing: the breath's noise comes from
+        // the flow through the open glottis and the narrowed false folds (the airway's turbulence
+        // model), the rasp from the false folds and the true ones pulling against each other.
+        // a whisper's folds don't vibrate, whatever the adduction gate reads (a child's smaller
+        // whisper gap is under its threshold)
+        g.hush = st.whisper;
         g.vibrato_rate = s.vibrato_rate;
         g.drift = s.drift;
         // while a score runs, the control step sets these: the score's vibrato, and the effort from
         // the breath the gate lets through
         if self.score.size() == 0 {
-            g.vibrato_depth = s.vibrato_depth;
-            g.effort = effort_at(s.pressure);
+            g.vibrato_depth = s.vibrato_depth * st.vibrato_kept();
+            // a way of singing's breath (still active or dying away) is the control step's alone:
+            // it sets the effort from the capped, gated, smoothed pressure
+            if self.drive_now == 1.0 && st.drive() == 1.0 {
+                g.effort = effort_at(s.pressure);
+            }
         }
     }
 
     /// Render `out.len()` output samples.
+    /// The pitch has glided to the performer's (`source.f0 × bend`), within 5 cents: a long glide
+    /// (the plugin's goes to 600 ms) is still on its way long after the target was set.
+    pub fn pitch_settled(&self) -> bool {
+        let target = self.source.f0 * self.bend;
+        !(target > 0.0 && self.f0 > 0.0) || crate::math::ln(self.f0 / target).abs() < 5.0 / 1200.0 * core::f64::consts::LN_2
+    }
+
+    /// Let `n` output samples pass without simulating them (the engine asleep): the control step's
+    /// phase and the clock move on exactly as `render` would move them (a display following the
+    /// clock keeps scrolling), so a voice woken mid-way takes its next control step when it would
+    /// have running on.
+    pub fn skip(&mut self, n: usize) {
+        let every = self.ctrl_every as i64;
+        let dt = self.ctrl_every as f64 / self.fs;
+        let mut left = (n * self.m) as i64;
+        let mut c = self.ctrl_counter;
+        while left > 0 {
+            if c <= 0 {
+                self.clock += dt;
+                c = every;
+            }
+            let take = left.min(c);
+            c -= take;
+            left -= take;
+        }
+        self.ctrl_counter = c;
+    }
+
     pub fn render(&mut self, out: &mut [f32]) {
         let m = self.m;
         let lungs = self.airway.lungs;
@@ -431,6 +692,8 @@ impl HumanVoice {
         let sub_node = self.airway.trachea.last_node();
         let supra = self.airway.pharynx.first_node();
         let gp = self.airway.glottis_port;
+        let vf_node = self.airway.vf_node;
+        let ae_node = self.airway.ae_node;
         let n_ph = self.airway.n_ph;
         let n_or = self.airway.n_or;
         let ph_first = self.airway.pharynx.first_node();
@@ -447,8 +710,35 @@ impl HumanVoice {
                 // takes beyond the lower airways' own, a passive R_dc + R·s/(s + ωc)
                 self.lung_flow += lung_coef * (net.u[lung_port] - self.lung_flow);
                 net.set_fixed_pressure(lungs, self.p_lung_now + lung_excess * self.lung_flow);
-                let a = self.glottis.next(net.p[sub_node] - net.p[supra]);
+                let mut a = self.glottis.next(net.p[sub_node] - net.p[supra]);
+                if self.tm_w > 0.0 && self.tm_on > 0.0 {
+                    // The folds take over as far as the voice is voiced (`tm_on`: the voicing gate
+                    // and the voiced/whisper switches); their rest is the posture's opening, and
+                    // the gap behind them leaks beside them. Between the drawn pulse and the
+                    // folds (a dial under a third) the two openings are mixed: a sound's morph,
+                    // not a mechanism.
+                    let gp_ = &self.glottis.params;
+                    self.tm_params.rest = gp_.abduction;
+                    let at = self.tm.next(net.p[sub_node], net.p[supra], &self.tm_params) + gp_.chink;
+                    let w = self.tm_w * self.tm_on;
+                    a = a * (1.0 - w) + at * w;
+                }
                 net.set_port_area(gp, a);
+                let rate = if self.tm_w > 0.5 && self.tm.period > 0.0 { 1.0 / self.tm.period } else { self.glottis.f0_now };
+                if self.vf_drive > 0.0 || !self.vf.at_rest() {
+                    let f = self.vf.next(0.5 * rate, self.vf_pump, self.vf_drive, net.p[vf_node - 1], self.glottis.params.amplitude > 0.0 && self.glottis.voicing > 0.05);
+                    net.set_area_factor(0, f);
+                }
+                let ae_on = self.ae_drive > 0.0 || !self.ae.at_rest();
+                if ae_on || self.ae_rim_now != self.ae_rim {
+                    let f = if ae_on { self.ae.next(AE_RATIO * rate, self.ae_pump, self.ae_drive, net.p[ae_node - 1], self.glottis.params.amplitude > 0.0 && self.glottis.voicing > 0.05) } else { 1.0 };
+                    // the sphincter's narrowing glides (5 ms), with or without the folds swinging
+                    self.ae_rim_now += self.ae_rim_coef * (self.ae_rim - self.ae_rim_now);
+                    if (self.ae_rim_now - self.ae_rim).abs() < 1e-9 {
+                        self.ae_rim_now = self.ae_rim;
+                    }
+                    net.set_area_factor(1, self.ae_rim_now * f);
+                }
                 let y = net.step();
                 if self.dec.push(y) {
                     // output sample
@@ -534,7 +824,7 @@ impl HumanVoice {
                 breath_val = br.value;
             }
             let vb = b[ControlKey::VIBRATO.index()];
-            gp.vibrato_depth = if vb.weight > 0.0 { (self.source.vibrato_depth * 0.05 + vb.value * vb.weight) / (0.05 + vb.weight) } else { self.source.vibrato_depth };
+            gp.vibrato_depth = self.style_now.vibrato_kept() * if vb.weight > 0.0 { (self.source.vibrato_depth * 0.05 + vb.value * vb.weight) / (0.05 + vb.weight) } else { self.source.vibrato_depth };
             let pf = b[ControlKey::F0.index()];
             if pf.weight > 0.0 {
                 f0_target = (self.source.f0 * 0.02 + pf.value * pf.weight) / (0.02 + pf.weight);
@@ -552,11 +842,15 @@ impl HumanVoice {
             self.score_f0 = None;
         }
         self.clock += dt;
+        self.update_carry_gate(dt);
+        // the noise sources read the narrowing the tube has reached
+        self.airway.ae_rim = self.ae_rim_now;
+        self.tune_folds(dt);
         // contact constraint on the frame computed anyway; re-apply only if a correction was made
-        let x = self.artic.x;
+        let x = self.styled(self.artic.x);
         self.airway.apply(&x, dt);
         if self.enforce_contacts() {
-            let x = self.artic.x;
+            let x = self.styled(self.artic.x);
             self.airway.reapply(&x);
         }
         self.airway.net.begin_block(self.ctrl_every);
@@ -585,14 +879,57 @@ impl HumanVoice {
         crate::airway::network::tiny(&mut self.dc_y);
         crate::airway::network::tiny(&mut self.lim_env);
         crate::airway::network::tiny(&mut self.lung_flow);
-        self.p_lung = self.source.pressure * CM_H2O * self.gate;
+        crate::airway::network::tiny(&mut self.carry_gate);
+        // the way of singing, followed over some 100 ms, and everything it sets on the folds with
+        // it. Faster (25-70 ms), a jump from falsetto to chest or out of a scream overshot: the
+        // folds' pulse shape changing within a few cycles brightened the voice for 20-40 ms beyond
+        // either end (tests/voice_styles.rs, `a_dial_that_jumps_doesnt_click`).
+        // Two lags of 50 ms in a row, so the move starts and ends gently, as the articulators'
+        // second-order tracking does: with one lag the larynx set off at full speed on a jump and
+        // the air it pushed made a crack in the first 10-20 ms.
+        let goal = Style::of(&self.source);
+        if goal != self.style_now || goal != self.style_mid {
+            let c = 1.0 - exp(-dt / 0.05);
+            let (mid, now) = (&mut self.style_mid, &mut self.style_now);
+            let pairs = [(&mut mid.whisper, &mut now.whisper, goal.whisper), (&mut mid.falsetto, &mut now.falsetto, goal.falsetto), (&mut mid.belt, &mut now.belt, goal.belt), (&mut mid.scream, &mut now.scream, goal.scream), (&mut mid.growl, &mut now.growl, goal.growl)];
+            for (m, x, g) in pairs {
+                *m += c * (g - *m);
+                *x += c * (*m - *x);
+                if (*m - g).abs() < 1e-6 && (*x - g).abs() < 1e-6 {
+                    *m = g;
+                    *x = g;
+                }
+            }
+            self.apply_source();
+        }
+        // the breath the way of singing asks, up to 45 cmH₂O (a full scream: 20-43, Zangger Borch et al. 2004)
+        // The breath builds up and lets go more slowly than the folds and larynx follow the dial
+        // (another 80 ms): doubled within 80 ms, a belt's onset sharpened its pulses faster than
+        // the voice settled, one sample past the steady voice's largest step.
+        let goal_drive = self.style_now.drive();
+        if goal_drive != self.drive_now {
+            self.drive_now += (1.0 - exp(-dt / 0.08)) * (goal_drive - self.drive_now);
+            if (self.drive_now - goal_drive).abs() < 1e-9 {
+                self.drive_now = goal_drive;
+            }
+        }
+        // a way of singing's harder breath is capped at 45 cmH₂O of lung pressure (or the plain
+        // breath, if that is already more), after the gate, which can itself exceed 1; a plain
+        // voice is computed as it always was
+        let (drive, gate) = if self.drive_now == 1.0 {
+            (self.source.pressure, self.gate)
+        } else {
+            let plain = self.source.pressure * self.gate;
+            (js_min(plain * self.drive_now, js_max(plain, SCREAM_PRESS.1)), 1.0)
+        };
+        self.p_lung = drive * CM_H2O * gate;
         if self.p_lung == 0.0 {
             crate::airway::network::tiny(&mut self.p_lung_now);
         }
         self.p_lung_step = (self.p_lung - self.p_lung_now) / self.ctrl_every as f64;
         // vocal effort follows the pressure actually applied: a harder breath (a louder sung note)
         // gives wider, sharper-closing pulses, as in real phonation, not just more flow
-        self.glottis.params.effort = effort_at(self.source.pressure * self.gate);
+        self.glottis.params.effort = effort_at(drive * gate);
         // pitch glide
         let g = js_max(0.002, if self.score_f0.is_some() { 0.03 } else { self.source.glide });
         self.f0 *= pow(f0_target * self.bend / self.f0, 1.0 - exp(-dt / g));
@@ -605,6 +942,117 @@ impl HumanVoice {
             self.flow_sm[k] += a * (self.airway.net.u[br] - self.flow_sm[k]);
             crate::airway::network::tiny(&mut self.flow_sm[k]);
         }
+    }
+
+    /// The posture with what the way of singing adds to the larynx (see `Style`).
+    fn styled(&self, mut x: HumanArtic) -> HumanArtic {
+        let st = self.style_now;
+        if !st.is_neutral() {
+            x.larynx = clamp(x.larynx + st.larynx(), -1.5, 1.5);
+            x.epilarynx = clamp(x.epilarynx + st.epilarynx(), 0.0, 1.0);
+            x.ventricular = clamp(x.ventricular + st.ventricular(), 0.0, 1.0);
+            if st.growl > 0.0 {
+                // A growl sits low and wide: the jaw drops past the vowel (only where the tongue
+                // isn't at the roof, as in a belt) and the lips spread a little
+                let lips = st.growl * smoothstep(0.0, 0.12, x.lip_ap) * (1.0 - clamp(x.labiodental, 0.0, 1.0));
+                self.airway.tract.open_jaw_carrying_tongue(&mut x, GROWL_JAW * lips * self.carry_gate, 1.0);
+                x.lip_ap += 0.4 * lips;
+            }
+            if st.belt > 0.0 {
+                // A belter opens the mouth wider the higher the note, so the first resonance
+                // climbs toward the second harmonic (R1 ≈ 2f0; Bourne & Garnier 2012): the jaw
+                // drops and carries the tongue down, the lips part and round less, the larynx
+                // rises. A man's R1 at full opening: /a/ +45 Hz, /ɛ/ +85, /e/ +115, /i/ +165 (toward
+                // /e/, as belters modify it), /ɔ/ +100, /o/ +165, /u/ +205; the tongue's part is
+                // most of it on the closed vowels (/i/: +15 without it). From a man's C4 to A4 (in pitch
+                // scaled by the body); the lips stay put on a lip closure, the jaw and tongue on a
+                // tongue closure or narrowing (`carry_gate`).
+                let open = st.belt * smoothstep(240.0, 440.0, self.glottis.f0_now * self.airway.body.scale);
+                if open > 0.0 {
+                    let lips = open * smoothstep(0.0, 0.12, x.lip_ap) * (1.0 - clamp(x.labiodental, 0.0, 1.0));
+                    x.larynx = clamp(x.larynx + 0.6 * open, -1.5, 1.5);
+                    // the jaw opens with the tongue or not at all: on a stop or a fricative it stays,
+                    // so the tongue keeps its closure and the teeth their place behind a sibilant
+                    self.airway.tract.open_jaw_carrying_tongue(&mut x, BELT_JAW * lips * self.carry_gate, 1.0);
+                    x.lip_ap += 1.0 * lips;
+                    x.lip_width = js_min(1.0, x.lip_width + 0.5 * lips);
+                    x.lip_prot = js_max(0.0, x.lip_prot - 0.3 * lips);
+                }
+            }
+        }
+        x
+    }
+
+    /// How far a belt's jaw may open past the vowel and carry the tongue (0..1), from the tongue's
+    /// distance to the roof in the pose as planned, measured on that pose's own geometry (read
+    /// off the carried tongue instead, a closing /k/ could hold itself open, and the gate could
+    /// swing between two balances): fully from 0.145 cm (every vowel keeps 0.15 or more), not at
+    /// all under 0.10 (stops; a /s/'s groove, which at 0.06 was still a third carried).
+    fn update_carry_gate(&mut self, dt: f64) {
+        let st = self.style_now;
+        let open = st.belt * smoothstep(240.0, 440.0, self.glottis.f0_now * self.airway.body.scale);
+        // a growl's dropped jaw is gated the same way
+        if open <= 0.0 && st.growl <= 0.0 {
+            self.carry_gate = 0.0;
+            return;
+        }
+        let k = self.airway.tract.scale();
+        let gap = self.airway.roof_gap(&self.artic.x);
+        let goal = smoothstep(0.10 * k, 0.145 * k, gap);
+        // 15 ms: as fast as a tongue closing for a consonant
+        self.carry_gate += (1.0 - exp(-dt / 0.015)) * (goal - self.carry_gate);
+    }
+
+    /// The self-oscillating folds' tension, set as a singer sets it: from the note at first, then
+    /// corrected by ear toward it (80 ms), since how fast they swing also depends on the breath
+    /// and the load above. Out of a growl they rest, and start afresh on the next.
+    fn tune_folds(&mut self, dt: f64) {
+        let target = self.glottis.f0_now;
+        // voiced as the drawn pulse is: its gate (breath, adduction, closure), and neither switched
+        // voiceless nor whispered
+        let g = &self.glottis.params;
+        let on = if self.source.voiced { self.glottis.voicing * (1.0 - clamp(g.hush, 0.0, 1.0)) } else { 0.0 };
+        self.tm_on += (1.0 - exp(-dt / 0.01)) * (on - self.tm_on);
+        if self.tm_on < 1e-4 {
+            self.tm_on = 0.0;
+        }
+        self.tm.flush_tiny();
+        if self.tm_w <= 0.0 || self.tm_on == 0.0 || !(target > 0.0) {
+            // parked: at rest, ready to start afresh
+            if self.tm.cycles > 0 || self.tm.area != 0.0 {
+                self.tm.reset();
+            }
+            self.tm_seen = 0;
+            self.tm_avg = 0.0;
+            self.tm_params.q = clamp(target / TM_RATE, 0.2, 8.0);
+            return;
+        }
+        // within an octave of the tension the note asks: an irregular growl has no clear pitch to
+        // correct by, and chasing its stray long cycles wound the folds up to their limit
+        let q0 = target / TM_RATE;
+        // the rate heard: cycles counted over their time (the mean period, followed over ~80 ms);
+        // with periods this irregular, correcting on each one's own rate would settle a
+        // semitone flat
+        if self.tm.period > 0.0 && self.tm.cycles != self.tm_seen {
+            self.tm_seen = self.tm.cycles;
+            self.tm_avg = if self.tm_avg > 0.0 { self.tm_avg + 0.15 * (self.tm.period - self.tm_avg) } else { self.tm.period };
+        } else if self.tm.period == 0.0 {
+            self.tm_avg = 0.0;
+        }
+        if self.tm_avg > 0.0 {
+            let heard = 1.0 / self.tm_avg;
+            let q = self.tm_params.q * pow(target / heard, 1.0 - exp(-dt / 0.08));
+            self.tm_params.q = if q.is_finite() { clamp(q, 0.5 * q0, 2.0 * q0) } else { q0 };
+        } else {
+            // nothing measured lately: back toward the note's own tension
+            let q = self.tm_params.q * pow(q0 / self.tm_params.q, 1.0 - exp(-dt / 0.08));
+            self.tm_params.q = if q.is_finite() { clamp(q, 0.5 * q0, 2.0 * q0) } else { q0 };
+        }
+    }
+
+    /// How far the jaw carries the tongue in a belt just now (0..1; see `update_carry_gate`).
+    pub fn belt_carry(&self) -> f64 {
+        self.carry_gate
     }
 
     /// Contact constraint: articulators cannot travel into the palate. Beyond `max_penetration` of
@@ -644,16 +1092,18 @@ impl HumanVoice {
     /// see `AirwayNetwork::flush_tiny`).
     pub fn denormal_states(&self) -> usize {
         use crate::airway::network::is_denormal;
-        let own = [self.gate, self.dc_x, self.dc_y, self.lim_env, self.p_lung_now, self.lung_flow];
+        let own = [self.gate, self.dc_x, self.dc_y, self.lim_env, self.p_lung_now, self.lung_flow, self.carry_gate];
         let artic = ArticKey::ALL.iter().filter(|k| is_denormal(self.artic.x.get(**k))).count() + self.artic.v.iter().filter(|v| is_denormal(**v)).count();
-        self.airway.net.denormal_states() + self.glottis.denormal_states() + own.iter().filter(|x| is_denormal(**x)).count() + self.flow_sm.iter().filter(|x| is_denormal(**x)).count() + artic
+        self.airway.net.denormal_states() + self.glottis.denormal_states() + self.vf.denormal_states() + self.ae.denormal_states() + self.tm.denormal_states() + own.iter().filter(|x| is_denormal(**x)).count() + self.flow_sm.iter().filter(|x| is_denormal(**x)).count() + artic
     }
 
     /// Fill a telemetry snapshot and reset the accumulators.
     pub fn telemetry(&mut self, out: &mut VoiceTelemetry) {
         let n_t = self.airway.n_ph + self.airway.n_or;
         out.artic.clear();
-        out.artic.extend(ArticKey::ALL.iter().map(|k| self.artic.x.get(*k) as f32));
+        // the posture as sung: with the larynx the way of singing raises (see `Style`)
+        let x = self.styled(self.artic.x);
+        out.artic.extend(ArticKey::ALL.iter().map(|k| x.get(*k) as f32));
         debug_assert_eq!(out.artic.len(), N_ARTIC);
         let c = js_max(1.0, self.rms_count as f64);
         out.pressure_rms.clear();

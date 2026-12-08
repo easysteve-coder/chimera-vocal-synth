@@ -28,7 +28,8 @@ pub struct GlottisParams {
     pub skew: f64,
     /// 0 = smooth (raised-cosine) closure, 1 = abrupt slope at closure
     pub closure_sharpness: f64,
-    /// vocal effort 0..1 (scales amplitude; pressed voice lowers OQ)
+    /// vocal effort 0..1 (scales amplitude; pressed voice lowers OQ); up to 2 for a voice blown
+    /// past 12 cmH₂O, whose pulse also closes faster (its skew moves later)
     pub effort: f64,
     /// cycle-to-cycle period perturbation (fraction, e.g. 0.006)
     pub jitter: f64,
@@ -48,6 +49,8 @@ pub struct GlottisParams {
     /// bifurcation 0..1: a logistic map drives per-cycle period and amplitude. Rising values walk
     /// through period doubling (subharmonics, ~0.3), period four (~0.55) into deterministic chaos (>0.62).
     pub chaos: f64,
+    /// 0..1: the folds held from vibrating whatever the adduction (a whisper)
+    pub hush: f64,
 }
 
 pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
@@ -69,6 +72,7 @@ pub const DEFAULT_GLOTTIS: GlottisParams = GlottisParams {
     diplophonia: 0.0,
     closure: 0.0,
     chaos: 0.0,
+    hush: 0.0,
 };
 
 #[derive(Clone, Debug)]
@@ -174,7 +178,10 @@ impl ParametricGlottis {
         // voicing gate: pressure above threshold, adduction sufficient, not forcibly closed
         let pressure_gate = smoothstep(self.threshold * 0.8, self.threshold * 1.6, self.dp_sm);
         let adduct_gate = 1.0 - smoothstep(0.08, 0.22, self.static_sm - p.chink);
-        let target = pressure_gate * adduct_gate * (1.0 - self.closure_sm);
+        let mut target = pressure_gate * adduct_gate * (1.0 - self.closure_sm);
+        if p.hush > 0.0 {
+            target *= 1.0 - p.hush;
+        }
         self.voicing_sm += self.voice_coef * (target - self.voicing_sm);
         self.voicing = self.voicing_sm;
 
@@ -208,7 +215,8 @@ impl ParametricGlottis {
         if p.fry > 0.0 {
             oq = oq * (1.0 - p.fry) + 0.28 * p.fry;
         }
-        let mut pulse = shape(self.phase, oq, p.skew, p.closure_sharpness);
+        let skew = p.skew + 0.15 * js_max(0.0, p.effort - 1.0);
+        let mut pulse = shape(self.phase, oq, skew, p.closure_sharpness);
         if p.fry > 0.3 {
             // second, weaker pulse shortly after the first (double pulsing typical of fry)
             let ph2 = self.phase - 0.38;

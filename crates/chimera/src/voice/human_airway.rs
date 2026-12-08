@@ -34,6 +34,9 @@ pub const FRICATION_FADE_AREA: f64 = 0.9;
 const TEETH_LEVEL_HZ: f64 = 5000.0;
 const TEETH_HIGHPASS_HZ: f64 = 1200.0;
 
+/// the glottal (aspiration) noise source's gain at a neutral voice
+pub const GLOTTIS_NOISE: f64 = 3.2e-6;
+
 #[derive(Clone, Copy, Debug)]
 pub struct NoiseGains {
     pub glottis: f64,
@@ -60,6 +63,14 @@ pub struct HumanAirway {
     /// port's acoustic termination
     pub lung_port_coef: f64,
     pub glottis_port: usize,
+    /// the pharynx node at the ventricular folds (their gap vibrates there; see `VentricularFolds`)
+    pub vf_node: usize,
+    /// the node the aryepiglottic folds' vibration moves (the epilarynx's rim)
+    pub ae_node: usize,
+    /// its section in the pharynx tube
+    ae_i: usize,
+    /// the rim's narrowing by a growl's sphincter (a factor on its area, 1 open; set by the voice)
+    pub ae_rim: f64,
     pub velum_port: usize,
     pub rad_lips: usize,
     pub rad_nose: usize,
@@ -103,6 +114,8 @@ pub struct HumanAirway {
     base_dt: f64,
     noise_list: Vec<NoiseSpec>,
     scratch_frame: HumanFrame,
+    /// a frame for measuring a pose that isn't applied (`roof_gap`)
+    probe_frame: HumanFrame,
 }
 
 impl HumanAirway {
@@ -165,6 +178,17 @@ impl HumanAirway {
         let rad_lips = net.add_radiation(oral.last_node());
         let rad_nose = net.add_radiation(nasal.last_node());
         net.finalize();
+        // the ventricular folds sit at 0.3-0.5 of the epilarynx (`epilarynx_area`), about 1 cm over
+        // the glottis in a man; at least the second node, so there is a node under them
+        let epi_len = 2.4 * k * body.pharynx;
+        let vf_i = js_max(1.0, js_min((n_ph - 2) as f64, (0.4 * epi_len / (8.8 * k / n_ph as f64)).floor())) as usize;
+        let vf_node = pharynx.node(vf_i);
+        net.modulate_node(0, vf_node);
+        // the aryepiglottic folds are the epilarynx's rim, near its top (0.85 of it); always a node
+        // above the ventricular folds
+        let ae_i = js_max((vf_i + 1) as f64, js_min((n_ph - 2) as f64, (0.85 * epi_len / (8.8 * k / n_ph as f64)).floor())) as usize;
+        let ae_node = pharynx.node(ae_i);
+        net.modulate_node(1, ae_node);
         HumanAirway {
             net,
             tract,
@@ -179,6 +203,10 @@ impl HumanAirway {
             lung_port_excess,
             lung_port_coef,
             glottis_port,
+            vf_node,
+            ae_node,
+            ae_i,
+            ae_rim: 1.0,
             velum_port,
             rad_lips,
             rad_nose,
@@ -192,7 +220,7 @@ impl HumanAirway {
             ph_len: 8.8,
             or_len: 8.3,
             dx_stable: (C_SOUND / fs) / 0.97,
-            noise_gain: NoiseGains { glottis: 3.2e-6, constriction: 1.364e-6, teeth: 3.0e-6 },
+            noise_gain: NoiseGains { glottis: GLOTTIS_NOISE, constriction: 1.364e-6, teeth: 3.0e-6 },
             max_area_rate: 45.0,
             area_rate_gain: 40.0,
             seal_rate: 5.0,
@@ -200,10 +228,12 @@ impl HumanAirway {
             seal_hi: 0.4,
             seal_ease: 0.03,
             lip_open_rate: 7.0,
-            base: None,
+            // made here, so the first control step allocates nothing (the web worklet renders cold)
+            base: Some([vec![0.0; n_ph], vec![0.0; n_or], vec![0.0; n_ph], vec![0.0; n_or]]),
             base_dt: 0.0,
             noise_list: Vec::with_capacity(8),
             scratch_frame: HumanFrame::with_capacity(),
+            probe_frame: HumanFrame::with_capacity(),
         }
     }
 
@@ -211,6 +241,14 @@ impl HumanAirway {
     #[inline]
     pub fn branch_of(&self, t: Tube, i: isize) -> usize {
         t.branch(i.clamp(0, t.n as isize - 2) as usize)
+    }
+
+    /// The tongue's closest approach to the roof of the mouth (cm, tip or body) in pose `a`,
+    /// measured on its own geometry without applying it. The tract's contact fields are left at
+    /// that pose, so call it before `apply`.
+    pub fn roof_gap(&mut self, a: &HumanArtic) -> f64 {
+        self.tract.compute(a, &mut self.probe_frame);
+        self.tract.contact_tip.min(self.tract.contact_body)
     }
 
     /// Geometry → targets for the next block. `dt > 0` enables slew limiting.
@@ -398,6 +436,20 @@ impl HumanAirway {
                         list.push(NoiseSpec::new(src as usize, tb as usize, bwd as usize, g.teeth * wt * spread).band(top, TEETH_HIGHPASS_HZ));
                     }
                 }
+            }
+        }
+        // a growl's narrowed laryngeal inlet is a constriction too, made by the sphincter rather than
+        // the tract's geometry: its jet makes the same turbulence, as loud as its flow says
+        if self.ae_rim < 1.0 {
+            let a_rim = self.ph_min[self.ae_i] * self.ae_rim;
+            let w = 1.0 - smooth(0.35 * k2, FRICATION_FADE_AREA * k2, a_rim);
+            if w > 0.0 {
+                let dx_ph = self.ph_len / n_ph as f64;
+                let off = js_max(1.0, js_round((0.9 * self.body.scale) / dx_ph)) as usize;
+                let src = self.branch_of(self.pharynx, self.ae_i as isize);
+                let fwd = self.branch_of(self.pharynx, (self.ae_i + off).min(n_ph - 2) as isize);
+                let bwd = self.branch_of(self.pharynx, self.ae_i.saturating_sub(off) as isize);
+                list.push(NoiseSpec::new(src, fwd, bwd, g.constriction * w).band(2600.0, 350.0));
             }
         }
         self.net.set_noise_sources(&list);

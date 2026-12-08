@@ -5,7 +5,7 @@
 //!  - ClickTrain: impulsive sources (sperm-whale phonic lips, cicada tymbal ribs)
 //!  - Bubble: cavitation bubble (Rayleigh–Plesset) for the snapping shrimp
 
-use crate::math::{PI, cos, exp, js_max, js_min, pow, sin};
+use crate::math::{PI, cos, exp, js_max, js_min, pow, sin, sqrt};
 
 /// Outward-striking lip valve: m·h'' + r·h' + k·(h − h0) = S·(p_up − p_down). Opening area = w·max(h, 0).
 #[derive(Clone, Debug)]
@@ -271,5 +271,166 @@ impl Bubble {
 
     pub fn radius(&self) -> f64 {
         self.r
+    }
+}
+
+/// the least of the folds' stiffness the pump leaves (a share of their own)
+const STIFF_MIN: f64 = 0.1;
+
+/// The ventricular (false) folds as a vibrating valve inside the epilarynx: one mass on a spring,
+/// its displacement `x` the relative opening of the gap between the folds (0 at rest, −1 shut).
+///
+/// In screamed and growled voice the false folds vibrate with the true ones, mostly at half their
+/// rate (Bailly, Henrich & Pelorson 2010, JASA 127, 3212: period-doubled phonation, high-speed
+/// film and model). The mechanism here is the same in kind: the pressure under the folds pulses
+/// with every glottal cycle and acts on the folds two ways: its mean pushes them apart, and its
+/// pulse, the air rushing through the gap, sucks them together (Bernoulli), which takes away from
+/// their stiffness while it lasts (a parametric drive). A spring tuned near half the glottal rate,
+/// its stiffness pumped at twice its own frequency, is the textbook case of principal parametric
+/// resonance (Mathieu): above a drive threshold it swings at the subharmonic. With the suction
+/// (stiffness lowered during the pulse) the folds lock in the phase where they are shut on every
+/// other glottal pulse, which is what makes the subharmonic loud; pumped the other way they closed
+/// between pulses and the ear hardly heard them. Nonlinear damping bounds the swing; the folds
+/// meeting (the gap shut) and the ventricle's walls bound it, and the pump never takes more than
+/// nine tenths of the stiffness: pumped past zero the folds snapped shut, stayed shut, and sprang
+/// open with a burst when the dial came down. The pulse driving them is levelled to unit rms,
+/// so the dial, not where the pitch sits against the tract's resonances, says how far they go.
+/// They stay tuned to half the glottal rate at every setting; more rasp is the true folds' own
+/// break-up (`GlottisParams::chaos`), a dial of its own.
+#[derive(Clone, Debug)]
+pub struct VentricularFolds {
+    x: f64,
+    v: f64,
+    /// the pressure's slow part (its mean over a few glottal cycles)
+    p_mean: f64,
+    mean_coef: f64,
+    /// the pulse's mean square (over ~30 ms)
+    pub pulse_ms: f64,
+    ms_coef: f64,
+    /// how far the swing reaches the gap, following `drive` over ~20 ms: a dial (or automation)
+    /// jumping doesn't step the gap's area
+    depth: f64,
+    depth_coef: f64,
+    dt: f64,
+    /// the area factor last returned (telemetry)
+    pub opening: f64,
+}
+
+impl VentricularFolds {
+    pub fn new(fs: f64) -> Self {
+        VentricularFolds { x: 0.0, v: 0.0, p_mean: 0.0, mean_coef: 1.0 - exp(-2.0 * PI * 15.0 / fs), pulse_ms: 0.0, ms_coef: 1.0 - exp(-1.0 / (0.03 * fs)), depth: 0.0, depth_coef: 1.0 - exp(-1.0 / (0.02 * fs)), dt: 1.0 / fs, opening: 1.0 }
+    }
+
+    /// Still, and leaving the gap as it is: nothing to compute.
+    pub fn at_rest(&self) -> bool {
+        self.depth == 0.0 && self.x == 0.0 && self.v == 0.0 && self.p_mean == 0.0 && self.pulse_ms == 0.0
+    }
+
+    fn rest(&mut self) -> f64 {
+        self.x = 0.0;
+        self.v = 0.0;
+        self.p_mean = 0.0;
+        self.pulse_ms = 0.0;
+        self.depth = 0.0;
+        self.opening = 1.0;
+        1.0
+    }
+
+    /// Not moving (the gap may still be narrowed by the posture).
+    pub fn still(&self) -> bool {
+        self.x == 0.0 && self.v == 0.0
+    }
+
+    /// How many of the states are denormal (for tests: none should be).
+    pub fn denormal_states(&self) -> usize {
+        [self.x, self.v, self.p_mean, self.pulse_ms, self.depth].iter().filter(|x| crate::airway::network::is_denormal(**x)).count()
+    }
+
+    /// One sample. `f` is the folds' own frequency (Hz, set near half the glottal rate), `drive`
+    /// 0..1 how much they take part (0: held still, as in any voice that doesn't scream), `dp` the
+    /// pressure under them (dyn/cm², in the ventricle), `excited` whether the true folds are
+    /// vibrating (only then can the false folds' swing start). The pressure's pulse with each
+    /// glottal cycle pumps their stiffness; its mean pushes them apart. Returns the factor on the
+    /// gap's area.
+    ///
+    /// `pump`: how strongly the pulse (levelled to unit rms) takes from the folds' stiffness; 0.9
+    /// locks them at half the rate at any pitch. `drive` (0..1) is how far their swing reaches the
+    /// gap (their participation; 1: they shut it).
+    ///
+    #[inline]
+    pub fn next(&mut self, f: f64, pump: f64, drive: f64, dp: f64, excited: bool) -> f64 {
+        if !(dp.is_finite() && f.is_finite() && pump.is_finite() && drive.is_finite()) {
+            return self.rest();
+        }
+        let drive = js_max(0.0, js_min(1.0, drive));
+        self.depth += self.depth_coef * (drive - self.depth);
+        if drive == 0.0 && self.depth < 1e-6 {
+            // let go: the gap is back where the posture has it
+            return self.rest();
+        }
+        let d = self.depth;
+        let w = 2.0 * PI * f;
+        // the pressure in units of a loud voice's (8 cmH₂O), bounded
+        self.p_mean += self.mean_coef * (dp - self.p_mean);
+        let pulse_raw = dp - self.p_mean;
+        self.pulse_ms += self.ms_coef * (pulse_raw * pulse_raw - self.pulse_ms);
+        if !(self.p_mean.is_finite() && self.pulse_ms.is_finite()) {
+            return self.rest();
+        }
+        // The pulse at the strength a low sung note gives it (0.35 of 8 cmH₂O rms at 110 Hz): how
+        // strong it is otherwise depends on where the pitch sits against the tract's resonances
+        // (at 300 Hz it was 1.7× as strong and pumped the folds into chaos at half the dial), so
+        // the dial, not the pitch, says how far the folds go. Below a twentieth of that it is
+        // left as it is, so a fading voice doesn't have its last breath amplified.
+        let rms = js_max(sqrt(self.pulse_ms), 0.05 * 7850.0);
+        let pulse = js_max(-6.0, js_min(6.0, pulse_raw / rms));
+        let mean = js_max(-2.0, js_min(2.0, self.p_mean / 7850.0));
+        let zeta = 0.05;
+        // The suction while the pulse goes through lowers the stiffness (sign: see the type's doc),
+        // the mean pushes. PUMP is set by ear and measurement, not derived: it puts the
+        // subharmonic's onset near a third of the dial (tests/voice_styles.rs).
+        // held above a tenth of its own: pumped to negative stiffness the folds snapped shut and
+        // stayed, and let go they sprang open (a burst)
+        let stiff = js_max(STIFF_MIN, 1.0 - pump * pulse);
+        let push = 0.15 * d * mean;
+        // nonlinear damping bounds the swing near |x| ≈ 0.9
+        let acc = -2.0 * zeta * w * self.v * (1.0 + 4.0 * self.x * self.x) - w * w * (stiff * self.x - push);
+        self.v += acc * self.dt;
+        self.x += self.v * self.dt;
+        // the folds meet: the gap can't close past shut, and the collision takes most of the speed
+        if self.x < -1.0 {
+            self.x = -1.0;
+            if self.v < 0.0 {
+                self.v *= -0.2;
+            }
+        }
+        // drawn apart they reach the ventricle's walls: a soft stop, opened about as far as
+        // relaxed false folds would leave the gap
+        if self.x > 0.9 {
+            self.x = 0.9;
+            if self.v > 0.0 {
+                self.v *= -0.3;
+            }
+        }
+        if !(self.x.is_finite() && self.v.is_finite()) {
+            return self.rest();
+        }
+        // a seed, so the subharmonic can grow from rest (any asymmetry does this in a real
+        // larynx); only while the true folds vibrate, so a silent voice stays silent
+        if excited && self.x.abs() < 1e-6 && self.v.abs() < 1e-3 {
+            self.v = 1e-3 * w;
+        }
+        // no voice and next to nothing left: still (a silent voice's engine may sleep)
+        if !excited && self.x.abs() < 1e-9 && self.v.abs() < 1e-6 && self.p_mean.abs() < 1e-3 {
+            self.x = 0.0;
+            self.v = 0.0;
+            self.p_mean = 0.0;
+        }
+        crate::airway::network::tiny(&mut self.x);
+        crate::airway::network::tiny(&mut self.v);
+        crate::airway::network::tiny(&mut self.p_mean);
+        crate::airway::network::tiny(&mut self.pulse_ms);
+        self.opening = js_max(0.0, 1.0 + js_min(1.0, d) * self.x);
+        self.opening
     }
 }

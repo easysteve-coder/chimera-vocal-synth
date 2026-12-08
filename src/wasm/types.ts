@@ -127,6 +127,15 @@ export interface VoiceSource {
   voiced: boolean;
   /** 0 dark … 1 bright (default 0.25: as tension sets it) */
   brightness: number;
+  /** the ways of singing, 0..1 each, mixed on top of the voice: whisper, falsetto, belting, scream */
+  whisper: number;
+  falsetto: number;
+  belt: number;
+  scream: number;
+  /** the true folds' vibration broken up by hand, 0..1 (a rasp) */
+  chaos: number;
+  /** the aryepiglottic folds vibrating at half the rate over a low larynx, 0..1 (a growl) */
+  growl: number;
 }
 
 export interface VoiceTelemetry {
@@ -205,7 +214,7 @@ export interface Plan {
 
 /** The language Latin-script words are read in: their script can't tell English, Turkish and
  *  Finnish apart, so the player chooses (Rust's `syllables::Lang`). Hangul and Cyrillic go to their own front ends. */
-export type Lang = "en" | "tr" | "fi";
+export type Lang = "en" | "tr" | "fi" | "de";
 
 export interface Phrase {
   segments: Segment[];

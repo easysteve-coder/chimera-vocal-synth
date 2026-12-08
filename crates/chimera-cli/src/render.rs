@@ -25,6 +25,7 @@ use chimera::phonetics::songs::{DEMO_SONGS, DemoSong};
 use chimera::phonetics::mandarin::{MandarinLexicon, is_han};
 use chimera::phonetics::syllables::{Lang, lyrics_in, lyrics_to_syllables};
 use chimera::phonetics::finnish;
+use chimera::phonetics::german;
 use chimera::phonetics::turkish;
 use chimera::phonetics::{Intonation, Plan, Syllable};
 use chimera::voice::human_voice::{HumanVoice, SCOPE_POINTS, SourcePatch, VoiceTelemetry};
@@ -276,6 +277,20 @@ pub fn finnish(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let text = arg(a, 1, "Revontulet leiskuvat talven yllä.");
     let body_name = arg(a, 2, "female");
     let s = say_phrases(&finnish::to_phrases(text), body_name, false)?;
+    println!("{}", s.shown);
+    let file = wav_name(name);
+    ctx.write_wav(&file, &s.out)?;
+    println!("wrote {file}  {} s", fixed(s.out.len() as f64 / FS, 2));
+    Ok(())
+}
+
+/// German text through its spelling rules and the phrase planner.
+/// `render german <out> ["Deutscher Text."] [body]`
+pub fn german(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+    let name = arg(a, 0, "out/german");
+    let text = arg(a, 1, "Guten Morgen, wie geht es dir?");
+    let body_name = arg(a, 2, "male");
+    let s = say_phrases(&german::to_phrases(text), body_name, false)?;
     println!("{}", s.shown);
     let file = wav_name(name);
     ctx.write_wav(&file, &s.out)?;
@@ -571,6 +586,131 @@ fn render_tracked(v: &mut HumanVoice, out: &mut [f32], artic: bool, tele: bool) 
 /// app's duet page replays on a 3D head. The melody file may give `"syllables"` (IPA
 /// onset/nucleus/coda per sounding note, optional `"pitch"` bends) instead of `"lyrics"`: a
 /// language front end's output (docs/language-front-ends.md).
+
+/// The ways of singing (whisper, falsetto, belt, scream): "Twinkle, twinkle" once per way at 50 %
+/// and 100 %, one plain, and one per way turned up from 0 to 100 % over the song (the dial moved
+/// while singing). Prints each one's level and high-frequency share.
+pub fn styles(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+    let out_dir = arg(a, 0, "out/styles");
+    let body_name = arg(a, 1, "male");
+    // optional: only this way (whisper, falsetto, belt, scream, or "rock": a rock call with the
+    // scream dial), and semitones more on top
+    let only = a.get(2).map(|s| s.as_str());
+    let extra: f64 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    // optional: the Chaos dial (0..1) under every take; the files get "-chaos<value>"
+    let chaos: Option<f64> = a.get(4).and_then(|s| s.parse().ok());
+    let b = body(body_name)?;
+    let g = g2p()?;
+    let song = DEMO_SONGS.iter().find(|s| s.name.starts_with("Twinkle")).ok_or("no Twinkle")?;
+    let syl = lyrics_in(song.lyrics, &g, &MandarinLexicon::new(), Lang::En);
+    let octave = match body_name {
+        "female" => song.octave.female,
+        "child" => song.octave.child,
+        _ => song.octave.male,
+    };
+    let male = body_name == "male";
+    type Way = fn(f64) -> SourcePatch;
+    // Each way where singers use it, in semitones from the body's own key (a man's Twinkle is
+    // C3-A3, a woman's C4-A4): a man's falsetto F4-D5 and belt C4-A4, a woman's head voice C5-A5
+    // and belt G4-E5. A whisper stays in the speaking range.
+    let ways: [(&str, Way, f64); 4] = [
+        ("whisper", |x| SourcePatch { whisper: Some(x), ..Default::default() }, 0.0),
+        ("falsetto", |x| SourcePatch { falsetto: Some(x), ..Default::default() }, if male { 17.0 } else { 12.0 }),
+        ("belt", |x| SourcePatch { belt: Some(x), ..Default::default() }, if male { 12.0 } else { 7.0 }),
+        ("scream", |x| SourcePatch { scream: Some(x), ..Default::default() }, if male { 12.0 } else { 7.0 }),
+    ];
+    let sing = |shift: f64, way: Option<Way>, amount: Option<f64>| -> Result<Vec<f32>, String> {
+        let notes = demo_song_notes(song, &syl, octave * 12.0 + shift)?;
+        let plan = plan_song(&notes, &SongOptions { body: body_name.into(), bpm: song.bpm, t0: 0.3, vibrato: 35.0, ..Default::default() });
+        let n = js_round(FS * (plan.end + 0.4)) as usize;
+        let mut v = HumanVoice::new(FS, b, 2);
+        v.set_source(&SourcePatch { f0: Some(midi_to_hz(notes[0].midi)), voiced: Some(true), pressure: Some(9.0), tension: Some(0.55), chaos: chaos, ..Default::default() });
+        if let (Some(w), Some(x)) = (way, amount) {
+            v.set_source(&w(x));
+        }
+        v.schedule(&plan.gestures);
+        let mut out = vec![0f32; n];
+        for (k, block) in out.chunks_mut(128).enumerate() {
+            if let (Some(w), None) = (way, amount) {
+                // the dial turned up over the song
+                v.set_source(&w(js_min(1.0, (k * 128) as f64 / (n as f64 * 0.9))));
+            }
+            v.render(block);
+        }
+        Ok(out)
+    };
+    let report = |name: &str, out: &[f32]| -> Result<(), String> {
+        let mut up = if extra != 0.0 { format!("-{extra:+.0}") } else { String::new() };
+        if let Some(c) = chaos {
+            up += &format!("-chaos{c}");
+        }
+        ctx.write_wav(&format!("{out_dir}/{name}-{body_name}{up}.wav"), out)?;
+        let e: f64 = out.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / out.len() as f64;
+        let d: f64 = out.windows(2).map(|w| ((w[1] - w[0]) as f64).powi(2)).sum::<f64>() / out.len() as f64;
+        let bad = out.iter().any(|s| !s.is_finite());
+        println!("{name:>14}: rms {:6.1} dB, peak {}, high share {:5.1} dB{}", 10.0 * e.max(1e-20).log10(), fixed(peak(out), 3), 10.0 * (d / e.max(1e-30)).log10(), if bad { "  NOT FINITE" } else { "" });
+        Ok(())
+    };
+    if let Some(call @ ("rock" | "beltcall" | "growl")) = only {
+        // An original rock call, sung where rock screams sit (a man's E4-C5, a woman's a fourth
+        // up): three short "yeah"s climbing, then a long "ah" pulled up into the top note and held
+        // with a widening vibrato. Plain, half and full scream ("rock") or belt ("beltcall"), and
+        // the dial opened over it.
+        // "growl": the same call an octave and a half lower (a man's A2-E3), with the Growl dial
+        let dial = |x: f64| match call {
+            "rock" => SourcePatch { scream: Some(x), ..Default::default() },
+            "growl" => SourcePatch { growl: Some(x), ..Default::default() },
+            _ => SourcePatch { belt: Some(x), ..Default::default() },
+        };
+        let calls = lyrics_in("yeah yeah yeah ah", &g, &MandarinLexicon::new(), Lang::En);
+        if calls.len() < 4 {
+            return Err(format!("rock call: {} syllables", calls.len()));
+        }
+        let base = if male { 0.0 } else { 5.0 } + extra + if call == "growl" { -19.0 } else { 0.0 };
+        let line: [(f64, f64); 5] = [(64.0, 0.75), (67.0, 0.75), (69.0, 1.5), (71.0, 0.5), (72.0, 5.0)];
+        let notes: Vec<SungNote> = line
+            .iter()
+            .enumerate()
+            .map(|(i, (m, beats))| SungNote { midi: m + base, beats: *beats, syl: calls[js_min(3.0, i as f64) as usize].clone() })
+            .collect();
+        let plan = plan_song(&notes, &SongOptions { body: body_name.into(), bpm: 132.0, t0: 0.3, vibrato: 60.0, ..Default::default() });
+        let n = js_round(FS * (plan.end + 0.5)) as usize;
+        for (name, amount) in [("plain", Some(0.0)), ("50", Some(0.5)), ("100", Some(1.0)), ("sweep", None)] {
+            let mut v = HumanVoice::new(FS, b, 2);
+            v.set_source(&SourcePatch { f0: Some(midi_to_hz(notes[0].midi)), voiced: Some(true), pressure: Some(9.0), tension: Some(0.6), glide: Some(0.12), chaos: chaos, ..Default::default() });
+            v.set_source(&dial(amount.unwrap_or(0.0)));
+            v.schedule(&plan.gestures);
+            let mut out = vec![0f32; n];
+            for (k, block) in out.chunks_mut(128).enumerate() {
+                if amount.is_none() {
+                    v.set_source(&dial(js_min(1.0, (k * 128) as f64 / (n as f64 * 0.8))));
+                }
+                v.render(block);
+            }
+            report(&format!("{call}-{name}"), &out)?;
+        }
+        return Ok(());
+    }
+    if only.is_none() {
+        report("plain", &sing(extra, None, None)?)?;
+    }
+    for (name, w, shift) in ways {
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
+        let shift = shift + extra;
+        if shift != 0.0 {
+            // the plain voice in the same range, to hear what the way changes
+            report(&format!("{name}-plain"), &sing(shift, None, None)?)?;
+        }
+        for x in [0.5, 1.0] {
+            report(&format!("{name}-{:.0}", x * 100.0), &sing(shift, Some(w), Some(x))?)?;
+        }
+        report(&format!("{name}-sweep"), &sing(shift, Some(w), None)?)?;
+    }
+    Ok(())
+}
+
 pub fn notes(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let mut artic_out: Option<String> = None;
     let mut tele_out: Option<String> = None;
@@ -596,7 +736,7 @@ pub fn notes(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let vibrato = j["vibrato"].as_f64().unwrap_or(35.0);
     let raw: Vec<[f64; 2]> = serde_json::from_value(j["notes"].clone()).map_err(|e| format!("notes: {e}"))?;
     // "syllables" sing what a language front end wrote; otherwise the lyrics go through the front
-    // ends, Latin script read as "lang" ("en", the default, or "tr")
+    // ends, Latin script read as "lang" ("en", the default, "tr", "fi" or "de")
     let syl: Vec<Syllable> = if j.get("syllables").is_some() {
         serde_json::from_value(j["syllables"].clone()).map_err(|e| format!("syllables: {e}"))?
     } else {
@@ -996,4 +1136,51 @@ mod tests {
             assert_eq!(notes.len(), song.notes.len(), "{}", song.name);
         }
     }
+}
+
+/// German text growled on a low riff, a syllable a beat, each clause's last syllable held:
+/// plain, and growl 30, 60 and 100 %.
+/// `render growltext <dir> [body] [text] [semitones] [fry 0..1]`
+pub fn growl_text(ctx: &Ctx, a: &[String]) -> Result<(), String> {
+    let out_dir = arg(a, 0, "out/growl");
+    let body_name = arg(a, 1, "male");
+    let text = arg(a, 2, "Am Anfang schuf Gott Himmel und Erde. Und die Erde war wüst und leer, und es war finster auf der Tiefe; und der Geist Gottes schwebte auf dem Wasser.");
+    let b = body(body_name)?;
+    // a man's riff around A2, a woman's an octave up
+    let riff = [45.0, 45.0, 48.0, 45.0, 50.0, 48.0, 46.0, 45.0];
+    let shift: f64 = a.get(3).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let fry: f64 = a.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    let base = if body_name == "male" { 0.0 } else { 12.0 } + shift;
+    let mut notes: Vec<SungNote> = vec![];
+    let mut i = 0usize;
+    for clause in text.split(['.', ',', ';', ':']).map(str::trim).filter(|c| !c.is_empty()) {
+        let syl = german::lyrics_to_syllables(clause);
+        let n = syl.len();
+        for (k, s) in syl.into_iter().enumerate() {
+            let last = k + 1 == n;
+            let midi = if last { 43.0 } else { riff[i % riff.len()] } + base;
+            notes.push(SungNote { midi, beats: if last { 3.0 } else { 1.0 }, syl: s });
+            i += 1;
+        }
+    }
+    let first = notes.first().map(|n| n.midi).ok_or("growltext: no syllables in the text")?;
+    let plan = plan_song(&notes, &SongOptions { body: body_name.into(), bpm: 150.0, t0: 0.3, vibrato: 10.0, ..Default::default() });
+    let n = js_round(FS * (plan.end + 0.6)) as usize;
+    for (name, growl, chaos) in [("plain", 0.0, 0.0), ("growl30", 0.3, 0.0), ("growl60", 0.6, 0.0), ("growl100", 1.0, 0.0)] {
+        let mut v = HumanVoice::new(FS, b, 2);
+        v.set_source(&SourcePatch { f0: Some(midi_to_hz(first)), voiced: Some(true), pressure: Some(9.0), tension: Some(0.6), glide: Some(0.08), growl: Some(growl), chaos: Some(chaos), fry: Some(fry), ..Default::default() });
+        v.schedule(&plan.gestures);
+        let mut out = vec![0f32; n];
+        for block in out.chunks_mut(128) {
+            v.render(block);
+        }
+        let mut tag = if shift != 0.0 { format!("{shift:+.0}") } else { String::new() };
+        if fry > 0.0 {
+            tag += &format!("-fry{fry}");
+        }
+        let file = format!("{out_dir}/genesis-{name}-{body_name}{tag}.wav");
+        ctx.write_wav(&file, &out)?;
+        println!("wrote {file}  {} s, peak {}", fixed(n as f64 / FS, 1), fixed(peak(&out), 3));
+    }
+    Ok(())
 }

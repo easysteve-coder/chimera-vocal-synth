@@ -339,6 +339,13 @@ pub struct AirwayNetwork {
     pub viscous_omega: f64,
     /// scale on turbulence noise gain
     pub noise_scale: f64,
+    /// Up to two nodes whose area a per-sample source moves (vibrating valves inside a tube: the
+    /// ventricular and the aryepiglottic folds), each as a factor on its ramped area. `mod_base`
+    /// holds a node's ramped area and minimum without the factor; at factor 1 the node is exactly
+    /// as it would be without it.
+    mod_node: [usize; 2],
+    mod_base: [(f64, f64); 2],
+    mod_factor: [f64; 2],
     /// last output sample (radiated pressure derivative)
     pub out: f64,
 }
@@ -346,6 +353,9 @@ pub struct AirwayNetwork {
 impl AirwayNetwork {
     pub fn new(fs: f64) -> Self {
         AirwayNetwork {
+            mod_node: [usize::MAX; 2],
+            mod_base: [(0.0, 0.0); 2],
+            mod_factor: [1.0; 2],
             fs,
             t: 1.0 / fs,
             inv_t: fs,
@@ -671,6 +681,38 @@ impl AirwayNetwork {
         self.port_area_target[branch] = js_max(0.0, area);
     }
 
+    /// Let a per-sample source move `node`'s area through `slot` (0 or 1; see
+    /// [`AirwayNetwork::set_area_factor`]), chosen once after `finalize`; the two slots' nodes differ.
+    pub fn modulate_node(&mut self, slot: usize, node: usize) {
+        assert!(slot < 2 && self.mod_node[1 - slot] != node, "modulated node {node} in slot {slot}");
+        self.mod_node[slot] = node;
+        self.mod_base[slot] = (self.area[node], self.amin[node]);
+        self.mod_factor[slot] = 1.0;
+    }
+
+    /// A modulated node's area factor from the next sample on (≥ 0).
+    #[inline]
+    pub fn set_area_factor(&mut self, slot: usize, f: f64) {
+        self.mod_factor[slot] = if f > 0.0 { f } else { 0.0 };
+    }
+
+    /// A slot's area factor as last set.
+    pub fn area_factor(&self, slot: usize) -> f64 {
+        self.mod_factor[slot]
+    }
+
+    /// Which slot moves node `k`, if any.
+    #[inline]
+    fn mod_slot(&self, k: usize) -> Option<usize> {
+        if k == self.mod_node[0] {
+            Some(0)
+        } else if k == self.mod_node[1] {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
     /// Immediately set a port area (per-sample sources such as the glottis call this every sample).
     #[inline]
     pub fn set_port_area(&mut self, branch: usize, area: f64) {
@@ -689,6 +731,11 @@ impl AirwayNetwork {
         for k in 0..self.n_nodes {
             self.area[k] = self.area_target[k];
             self.amin[k] = self.amin_target[k];
+            if let Some(s) = self.mod_slot(k) {
+                self.mod_base[s] = (self.area[k], self.amin[k]);
+                self.area[k] *= self.mod_factor[s];
+                self.amin[k] *= self.mod_factor[s];
+            }
             self.dx[k] = self.dx_target[k];
             self.vol[k] = js_max(self.area[k], self.min_node_area) * self.dx[k];
             self.inv_a[k] = 1.0 / js_max(self.area[k], 1e-6);
@@ -709,8 +756,12 @@ impl AirwayNetwork {
         let inv = 1.0 / js_max(1.0, samples as f64);
         let mut max_p = 0.0;
         for k in 0..self.n_nodes {
-            self.area_step[k] = (self.area_target[k] - self.area[k]) * inv;
-            self.amin_step[k] = (self.amin_target[k] - self.amin[k]) * inv;
+            let (a, am) = match self.mod_slot(k) {
+                Some(s) => self.mod_base[s],
+                None => (self.area[k], self.amin[k]),
+            };
+            self.area_step[k] = (self.area_target[k] - a) * inv;
+            self.amin_step[k] = (self.amin_target[k] - am) * inv;
             self.dx_step[k] = (self.dx_target[k] - self.dx[k]) * inv;
             if !self.fixed[k] {
                 let ap = self.p[k].abs();
@@ -847,16 +898,48 @@ impl AirwayNetwork {
             let amin = &mut self.amin;
             let dx = &mut self.dx;
             let inj = &mut self.spill; // the per-node raw injection accumulator
+            // the modulated cell's opening this sample, for a neighbour that comes before it in the
+            // loop (its own ramp and factor are applied when the loop reaches it)
+            let (mn, mf) = (self.mod_node, self.mod_factor);
+            let step = |s: usize| if mn[s] < n { (self.area_step[mn[s]], self.amin_step[mn[s]]) } else { (0.0, 0.0) };
+            let msteps = [step(0), step(1)];
             for k in 0..n {
-                let mut a = area[k] + self.area_step[k];
+                let mb = self.mod_base;
+                let open_now = |m: usize, a: f64, am: f64| -> f64 {
+                    for s in 0..2 {
+                        if m == mn[s] && m > k && mf[s] != 1.0 {
+                            let a = js_max(0.0, mb[s].0 + msteps[s].0) * mf[s];
+                            let am = js_max(0.0, mb[s].1 + msteps[s].1) * mf[s];
+                            return js_min(a, am);
+                        }
+                    }
+                    js_min(a, am)
+                };
+                // the node's amin target as the slot's factor will make it
+                let amin_goal = |m: usize, t: f64| -> f64 {
+                    if m == mn[0] {
+                        t * mf[0]
+                    } else if m == mn[1] {
+                        t * mf[1]
+                    } else {
+                        t
+                    }
+                };
+                let slot = if k == mn[0] { Some(0) } else if k == mn[1] { Some(1) } else { None };
+                let mut a = (match slot { Some(s) => mb[s].0, None => area[k] }) + self.area_step[k];
                 if a < 0.0 {
                     a = 0.0;
                 }
-                area[k] = a;
-                let mut am = amin[k] + self.amin_step[k];
+                let mut am = (match slot { Some(s) => mb[s].1, None => amin[k] }) + self.amin_step[k];
                 if am < 0.0 {
                     am = 0.0;
                 }
+                if let Some(s) = slot {
+                    self.mod_base[s] = (a, if am > a { a } else { am });
+                    a *= mf[s];
+                    am *= mf[s];
+                }
+                area[k] = a;
                 let amk = if am > a { a } else { am };
                 amin[k] = amk;
                 dx[k] += self.dx_step[k];
@@ -881,7 +964,7 @@ impl AirwayNetwork {
                         let mut n_open = 0usize;
                         for e in s0..s1 {
                             let m = self.nbr_list[e];
-                            if js_min(area[m], amin[m]) >= sq || self.amin_target[m] >= sq {
+                            if open_now(m, area[m], amin[m]) >= sq || amin_goal(m, self.amin_target[m]) >= sq {
                                 n_open += 1;
                             }
                         }
@@ -889,7 +972,7 @@ impl AirwayNetwork {
                             let share = sp / n_open as f64;
                             for e in s0..s1 {
                                 let m = self.nbr_list[e];
-                                if js_min(area[m], amin[m]) >= sq || self.amin_target[m] >= sq {
+                                if open_now(m, area[m], amin[m]) >= sq || amin_goal(m, self.amin_target[m]) >= sq {
                                     inj[m] += share;
                                 }
                             }

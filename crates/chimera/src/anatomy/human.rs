@@ -720,6 +720,42 @@ impl HumanVocalTract {
         self.k
     }
 
+    /// Opens the jaw `d` cm further than `a` holds it and lets it carry the tongue along, by
+    /// `gate` (0..1: 0 leaves the tongue where it is). The mandible turns about the condyle; the
+    /// tongue sits on the floor of the mouth and the genioglossus pulls from the chin, so the body
+    /// follows 80 % of the turn and the tip all of it. Both follow the drop fully but only 30 % of
+    /// its backward part: a real tongue keeps its volume and gives way downward rather than into
+    /// the pharynx (turned fully, an /o/'s body closed the pharynx at 1.2 cm). An articulation's own
+    /// jaw and tongue targets were calibrated together and already hold this; it is for an opening
+    /// on top of them (a belter's mouth wider than the vowel asks for). Returns how far the tip and
+    /// the body moved (body cm).
+    pub fn open_jaw_carrying_tongue(&self, a: &mut HumanArtic, d: f64, gate: f64) -> (Vec2, Vec2) {
+        if d == 0.0 {
+            return (v(0.0, 0.0), v(0.0, 0.0));
+        }
+        let jaw_r = dist(self.condyle, self.p(6.95, 7.75));
+        let turn = |jaw: f64| -clamp(jaw, -0.2, 3.0) * self.k / jaw_r;
+        let dphi = turn(a.jaw + d) - turn(a.jaw);
+        let mv = |x: &mut f64, y: &mut f64, f: f64| -> Vec2 {
+            let p0 = self.p(*x, *y);
+            let t = sub(rotate_about(p0, self.condyle, f * dphi), p0);
+            let t = v(0.3 * t.x, t.y);
+            let q = self.un_p_v(add(p0, t));
+            *x = q.x;
+            *y = q.y;
+            t
+        };
+        let g = clamp(gate, 0.0, 1.0);
+        let body = mv(&mut a.tb_x, &mut a.tb_y, 0.8 * g);
+        let tip = mv(&mut a.tt_x, &mut a.tt_y, g);
+        a.jaw += d;
+        (tip, body)
+    }
+
+    fn un_p_v(&self, q: Vec2) -> Vec2 {
+        self.un_p(q.x, q.y)
+    }
+
     /// The outer and inner walls' hard landmarks, for drawing.
     pub fn palate(&self) -> &[Vec2] {
         &self.palate

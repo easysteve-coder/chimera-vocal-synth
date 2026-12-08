@@ -1,4 +1,5 @@
 import { useStore } from "../store.ts";
+import type { VoiceSource } from "../../wasm/engine.ts";
 import { EncoderPages, type EncoderPage } from "./Encoder.tsx";
 
 const NOTE = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
@@ -10,6 +11,36 @@ export const noteName = (f: number) => {
 const pct = (v: number) => ({ value: String(Math.round(v * 100)), unit: "%" });
 const cm = (v: number) => ({ value: v.toFixed(1), unit: "cm" });
 const signedCm = (v: number) => ({ value: `${v >= 0 ? "+" : ""}${v.toFixed(1)}`, unit: "cm" });
+
+/**
+ * The ways of singing, each mixed in from 0 on its own dial, so one morphs into the next and they
+ * combine (a breathy falsetto: some whisper in a falsetto; a scream is a belt pushed further).
+ */
+export function styleEncoders(s: VoiceSource, setSource: (v: Partial<VoiceSource>) => void): EncoderPage {
+  return {
+    name: "Style",
+    encoders: [
+      { label: "Whisper", value: s.whisper, min: 0, max: 1, onChange: (v) => setSource({ whisper: v }), format: pct },
+      { label: "Falsetto", value: s.falsetto, min: 0, max: 1, onChange: (v) => setSource({ falsetto: v }), format: pct },
+      { label: "Belt", value: s.belt, min: 0, max: 1, onChange: (v) => setSource({ belt: v }), format: pct },
+      { label: "Scream", value: s.scream, min: 0, max: 1, onChange: (v) => setSource({ scream: v }), format: pct },
+    ],
+  };
+}
+
+/**
+ * Rasp mixed in by hand: the true folds' vibration broken up (period doubling, then chaos), and a
+ * growl, the aryepiglottic folds at the laryngeal inlet beating at half the rate.
+ */
+export function raspEncoders(s: VoiceSource, setSource: (v: Partial<VoiceSource>) => void): EncoderPage {
+  return {
+    name: "Rasp",
+    encoders: [
+      { label: "Chaos", value: s.chaos, min: 0, max: 1, onChange: (v) => setSource({ chaos: v }), format: pct },
+      { label: "Growl", value: s.growl, min: 0, max: 1, onChange: (v) => setSource({ growl: v }), format: pct },
+    ],
+  };
+}
 
 /**
  * Play mode's controls: the voice and the articulators without a handle, four at a time
@@ -39,6 +70,8 @@ export function VoiceControls() {
         { label: "Fry", value: s.fry, min: 0, max: 1, onChange: (v) => setSource({ fry: v }), format: pct },
       ],
     },
+    styleEncoders(s, setSource),
+    raspEncoders(s, setSource),
     {
       name: "Pitch",
       encoders: [{ label: "Glide", value: s.glide, min: 0.005, max: 0.6, log: true, onChange: (v) => setSource({ glide: v }), format: (v) => ({ value: (v * 1000).toFixed(0), unit: "ms" }) }],
