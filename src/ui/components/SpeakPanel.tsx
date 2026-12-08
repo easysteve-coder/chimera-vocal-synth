@@ -15,11 +15,13 @@ import { Stroboscope } from "./Stroboscope.tsx";
 import type { InfoFn, SlotsFn } from "./AnatomyView.tsx";
 import { V } from "../colors.ts";
 import { engine } from "../../audio/AudioEngine.ts";
+import { useTextHistory } from "../textHistory.ts";
 import { inPlugin } from "../../audio/pluginBridge.ts";
 
 const EXAMPLES: Record<Lang, string[]> = {
   en: ["Hello. Can you hear me?", "She sells sea shells by the sea shore.", "Every sound here is air moving through a throat.", "The quick brown fox jumps over the lazy dog."],
   tr: ["Merhaba, nasılsın?", "Bugün hava çok güzel.", "Türkçe konuşabiliyor musun?", "Şu köşe yaz köşesi, şu köşe kış köşesi."],
+  de: ["Hallo, kannst du mich hören?", "Fischers Fritz fischt frische Fische.", "Jeder Laut hier ist Luft, die durch eine Kehle strömt.", "Zwölf Boxkämpfer jagen Viktor quer über den großen Sylter Deich."],
   fi: ["Hei, kuuletko minua?", "Revontulet leiskuvat talven yllä.", "Vesihiisi sihisi hississä.", "Yöllä Suomi soi hiljaa.", "Ärrän kierrän ympäri orren, ässän pistän taskuun."],
 };
 
@@ -167,6 +169,7 @@ export function SpeakRight() {
   // kept in a store, so the plugin saves them with the project and reads them on the audio thread
   const { text, ipa, rate, edit } = useSpeech();
   const setText = (v: string) => edit({ text: v });
+  const history = useTextHistory(text, setText);
   const setIpa = (v: boolean) => edit({ ipa: v });
   const setRate = (v: number) => edit({ rate: v });
   const [busy, setBusy] = useState(false);
@@ -228,10 +231,15 @@ export function SpeakRight() {
         <div className="act-slider">
           <Slider label="Rate" value={rate} min={0.5} max={1.8} onChange={setRate} format={(v) => `${v.toFixed(2)}×`} />
         </div>
-        {/* the plugin reads Latin script as English (other scripts by their own front ends) */}
-        {!inPlugin && <LangPick value={lang} onChange={pickLang} off={ipa} />}
+        <LangPick value={lang} onChange={pickLang} off={ipa} />
         <Chip on={ipa} onClick={() => setIpa(!ipa)}>
           Text is IPA
+        </Chip>
+        <Chip toggle={false} onClick={history.undo} disabled={!history.canUndo} title="Undo the last change to the text (⌘Z)">
+          Undo
+        </Chip>
+        <Chip toggle={false} onClick={history.redo} disabled={!history.canRedo} title="Redo (⇧⌘Z)">
+          Redo
         </Chip>
       </ActionBar>
       <Screen className="s-say" label="What to say">
@@ -241,6 +249,7 @@ export function SpeakRight() {
               value={text}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
+                history.onKey(e);
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void speak();
                 e.stopPropagation();
               }}

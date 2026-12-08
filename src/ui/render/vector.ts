@@ -5,7 +5,43 @@
  *
  * Beams are drawn additively ("lighter"), so where lines cross they get brighter, like a beam.
  */
-import { TEXT, V, core } from "../colors.ts";
+import { TEXT, V, core, mix } from "../colors.ts";
+
+/**
+ * Ink: the face drawn as a plate from an old anatomy book (render/plate.ts) instead of a vector
+ * display. While `ink.on`, every beam is a pen line laid over the paper, dots are ink, and labels
+ * are set in a book face on a paper halo. The screen colours map to inks: the body's blues to
+ * iron-gall brown, the slots to the colours a plate was coloured by hand in (muscle carmine, bone
+ * umber, lips madder, soft palate rose), sound to vermilion; any other colour is half ink.
+ */
+export const ink = { on: false };
+export const PAPER = "#ede2c6";
+export const INK = "#2b1d12";
+const INKS: Record<string, string> = {
+  [V.blue]: INK,
+  [V.blueMid]: "#3d2b1b",
+  [V.blueDim]: "#6a5639",
+  [V.frame]: "#8b7757",
+  [V.green]: "#8e2b1d",
+  [V.red]: "#4e3114",
+  [V.pink]: "#a5463b",
+  [V.white]: "#7a3343",
+  [V.amber]: "#b4451c",
+  [TEXT.primary]: INK,
+  [TEXT.secondary]: INK,
+  [TEXT.label]: "#4a3824",
+  [TEXT.quiet]: "#6a5639",
+};
+/** a screen colour as its ink (only while ink.on) */
+export function inked(color: string): string {
+  if (!ink.on) return color;
+  const c = color.toLowerCase();
+  return INKS[c] ?? (/^#[0-9a-f]{6}$/.test(c) ? mix(c, INK, 0.55) : INK);
+}
+/** the book face of a plate's lettering */
+export const BOOK = '"Baskerville", "Hoefler Text", "Palatino Linotype", "Book Antiqua", Georgia, serif';
+/** the canvas font label() sets text in (a book face while ink.on) */
+export const labelFont = (size: number, weight: "l" | "m" = "l") => (ink.on ? `italic ${size + 1}px ${BOOK}` : hfont(size, weight));
 
 export type Pt = [number, number];
 
@@ -50,6 +86,20 @@ export function pathOf(pts: ArrayLike<Pt>, close = false): Path2D {
 
 /** stroke a path as a glowing beam */
 export function beam(ctx: CanvasRenderingContext2D, path: Path2D, color: string, width: number, o: BeamOpts = {}): void {
+  if (ink.on) {
+    // a pen line: no glow, no core; the brightest beams are the firmest strokes
+    ctx.save();
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = Math.min(1, (o.alpha ?? 1) * 1.1);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.setLineDash(o.dash ?? []);
+    ctx.strokeStyle = inked(color);
+    ctx.lineWidth = Math.max(0.6, width * (o.hot ? 0.95 : 0.75));
+    ctx.stroke(path);
+    ctx.restore();
+    return;
+  }
   ctx.save();
   ctx.globalCompositeOperation = "lighter";
   ctx.globalAlpha = o.alpha ?? 1;
@@ -91,9 +141,9 @@ export function ring(ctx: CanvasRenderingContext2D, x: number, y: number, r: num
 
 export function dot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string, alpha = 1): void {
   ctx.save();
-  ctx.globalCompositeOperation = "lighter";
+  ctx.globalCompositeOperation = ink.on ? "source-over" : "lighter";
   ctx.globalAlpha = alpha;
-  ctx.fillStyle = color;
+  ctx.fillStyle = inked(color);
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.fill();
@@ -141,18 +191,18 @@ export interface LabelOpts {
 export function label(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, o: LabelOpts = {}): void {
   const size = labelSize(o);
   ctx.save();
-  ctx.font = hfont(size, o.weight);
+  ctx.font = labelFont(size, o.weight);
   if (hasLetterSpacing) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${labelTracking(o, size).toFixed(2)}px`;
   ctx.textAlign = o.align ?? "left";
   ctx.textBaseline = o.baseline ?? "alphabetic";
   ctx.globalAlpha = o.alpha ?? 1;
   ctx.globalCompositeOperation = "source-over";
-  ctx.strokeStyle = "#000";
+  ctx.strokeStyle = ink.on ? PAPER : "#000";
   ctx.lineWidth = Math.min(4, Math.max(3, size * 0.22)); // a thin outline, not a hole cut in the drawing
   ctx.lineJoin = "round";
   ctx.strokeText(text, x, y);
-  ctx.globalCompositeOperation = "lighter";
-  ctx.fillStyle = labelColour(o);
+  ctx.globalCompositeOperation = ink.on ? "source-over" : "lighter";
+  ctx.fillStyle = inked(labelColour(o));
   const c = ctx as CanvasRenderingContext2D & { layoutMoving?: boolean };
   if (o.moving) c.layoutMoving = true;
   ctx.fillText(text, x, y);
@@ -164,7 +214,7 @@ export function label(ctx: CanvasRenderingContext2D, text: string, x: number, y:
 export function labelWidth(ctx: CanvasRenderingContext2D, text: string, o: LabelOpts = {}): number {
   const size = labelSize(o);
   ctx.save();
-  ctx.font = hfont(size, o.weight);
+  ctx.font = labelFont(size, o.weight);
   if (hasLetterSpacing) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${labelTracking(o, size).toFixed(2)}px`;
   const wd = ctx.measureText(text).width;
   ctx.restore();
@@ -224,9 +274,9 @@ export function ipaGlyph(ctx: CanvasRenderingContext2D, x: number, y: number, ip
   const f = (n: number) => n.toFixed(2);
   const stroke = (d: string) => {
     ctx.save();
-    ctx.globalCompositeOperation = "lighter";
+    ctx.globalCompositeOperation = ink.on ? "source-over" : "lighter";
     ctx.globalAlpha = alpha;
-    ctx.strokeStyle = color;
+    ctx.strokeStyle = inked(color);
     ctx.lineWidth = sw;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -235,12 +285,12 @@ export function ipaGlyph(ctx: CanvasRenderingContext2D, x: number, y: number, ip
   };
   const glyph = (s: string, tf?: (c: CanvasRenderingContext2D) => void) => {
     ctx.save();
-    ctx.globalCompositeOperation = "lighter";
+    ctx.globalCompositeOperation = ink.on ? "source-over" : "lighter";
     ctx.globalAlpha = alpha;
-    ctx.font = hfont(size);
+    ctx.font = ink.on ? `${size}px ${BOOK}` : hfont(size);
     ctx.textAlign = "center";
     ctx.textBaseline = "alphabetic";
-    ctx.fillStyle = color;
+    ctx.fillStyle = inked(color);
     if (tf) tf(ctx);
     ctx.fillText(s, tf ? 0 : x, tf ? 0 : y);
     ctx.restore();

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { recording } from "../../song/record.ts";
 import { AnatomyRenderer, type FaceView, type HandleId, type Slot } from "../render/anatomy.ts";
-import { Glow } from "../render/vector.ts";
+import { Glow, ink } from "../render/vector.ts";
+import { paper } from "../render/plate.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { sameBody } from "../body.ts";
 import { useStore } from "../store.ts";
@@ -23,7 +24,8 @@ export type OverlayFn = (ctx: CanvasRenderingContext2D, r: FaceView, m: VoiceMod
 /** the tract's length and mouth opening, then the live pitch and lungs */
 export const tractInfo: InfoFn = (_m, f, tele) => {
   const info = [`Tract ${f.length.toFixed(1)} cm`, `Mouth ${f.lipArea.toFixed(1)} cm²`];
-  if (tele) info.push(`F0 ${tele.t.f0.toFixed(1)} Hz`, `Lungs ${tele.t.pLung.toFixed(1)} cmH₂O`);
+  // a whisper has no pitch: the folds stand still, whatever the note asks for
+  if (tele) info.push(tele.t.voicing > 0.05 ? `F0 ${tele.t.f0.toFixed(1)} Hz` : "F0 —", `Lungs ${tele.t.pLung.toFixed(1)} cmH₂O`);
   return info;
 };
 
@@ -108,13 +110,19 @@ export function AnatomyView(props: { slots?: SlotsFn; info?: InfoFn; showFormant
         const clean = recording.on;
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalCompositeOperation = "source-over";
-        ctx.fillStyle = "#000";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        // the plate: ink on paper for this face only (other screens keep their beams)
+        ink.on = st.view.plate;
+        if (ink.on) paper(ctx, canvas.width, canvas.height);
+        else {
+          ctx.fillStyle = "#000";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
         cssScale(ctx, w, h);
         const view = clean ? { ...st.view, calipers: false, grid: false } : st.view;
         r.draw(ctx, m, f, a, tele, view, { hover: hoverRef.current, drag: dragRef.current?.id ?? null, dt, formants: formantsRef.current && !clean ? formants : [], slots: clean ? [] : slotsRef.current(m, a, f, formants, tele), info: clean ? [] : info.map((s) => s.toUpperCase()) });
         overlayRef.current?.(ctx, r, m, f, a, { w, h, dt });
-        glow.apply(canvas, ctx, dpr);
+        if (!ink.on) glow.apply(canvas, ctx, dpr);
+        ink.on = false;
       }
       raf = requestAnimationFrame(loop);
     };

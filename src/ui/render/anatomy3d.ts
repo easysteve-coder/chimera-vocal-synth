@@ -24,7 +24,7 @@ import { V, heat, pressureLevel } from "../colors.ts";
 import { catmullRom, rotateAbout, type Vec } from "./geom.ts";
 import { chaikin, type Pt } from "./vector.ts";
 import { Beams, Poly } from "./beams3d.ts";
-import { bodyPoint, buildProfile, Gaze, jawAngle, wallX } from "./profile.ts";
+import { ATLAS_Y, BODY_D, bodyPoint, buildProfile, CANAL, CORD, DENS_W, Gaze, jawAngle, spineOf } from "./profile.ts";
 import { faceHandles, type FaceView, type ViewFlags } from "./anatomy.ts";
 import { Expression } from "./expression.ts";
 
@@ -472,29 +472,45 @@ function buildRest(model: VoiceModel): Rest {
     }
   }, false, "brain");
 
-  // ---- cervical vertebrae: bodies, arches, processes; the spinal cord through them
+  // ---- cervical vertebrae (profile.ts SPINE): bodies, arches, processes; the atlas a ring round
+  // the dens; the spinal cord through the canals, rising into the medulla oblongata
   group(fixed, V.blueDim, 0.9, 0.6, (L) => {
-    for (let i = 0; i < 9; i++) {
-      const y0 = -4.4 + i * 1.75;
-      if (y0 > 10.5) break;
-      const x0 = wallX(y0) - 2.25;
-      const lo = P(x0, y0 + 0.08), hi = P(x0, y0 + 1.32);
-      const cx = P(x0 + 0.8, 0).x, rx = 0.8 * k, rz = 1.05 * k;
+    const S = spineOf(k), h = S.bodyH / 2;
+    S.levels.forEach((lv, i) => {
+      const lo = P(lv.front, lv.y - h), hi = P(lv.front, lv.y + h);
+      const cx = P(lv.front - BODY_D / 2, 0).x, rx = (BODY_D / 2) * k, rz = (0.85 + 0.04 * i) * k;
       for (const y of [lo.y, hi.y]) L.ellipse([cx, y, 0], [rx, 0, 0], [0, 0, rz], 24);
       for (const a of [0.25, 0.75, 1.25, 1.75].map((v) => v * Math.PI)) L.p(cx + rx * Math.cos(a), lo.y, rz * Math.sin(a)).p(cx + rx * Math.cos(a), hi.y, rz * Math.sin(a)).end();
-      const ym = (lo.y + hi.y) / 2, ax = cx - 2.15 * k;
-      L.ellipse([ax, ym, 0], [0.72 * k, 0, 0], [0, 0, 0.88 * k], 20);
-      for (const s of [1, -1]) {
-        L.p(cx - 0.7 * k, ym, s * 0.55 * k).p(ax + 0.45 * k, ym, s * 0.72 * k).end();
-        L.p(cx - 0.5 * k, ym, s * 0.95 * k).p(cx - 0.9 * k, ym - 0.1 * k, s * 2.3 * k).end();
+      const ym = (lo.y + hi.y) / 2, ax = P(lv.front - BODY_D - CANAL / 2, 0).x, ar = (CANAL / 2 + 0.22) * k;
+      L.ellipse([ax, ym, 0], [ar, 0, 0], [0, 0, 0.95 * k], 20);
+      for (const sd of [1, -1]) {
+        L.p(cx - rx * 0.9, ym, sd * 0.55 * k).p(ax + ar * 0.6, ym, sd * 0.75 * k).end();
+        L.p(cx - rx * 0.6, ym, sd * rz * 0.95).p(cx - rx * 1.1, ym - 0.1 * k, sd * (2.0 + 0.05 * i) * k).end();
       }
-      L.p(ax - 0.72 * k, ym, 0).p(ax - 1.8 * k, ym - 0.55 * k, 0).end();
-    }
+      const tip = P(lv.front - BODY_D - CANAL - lv.spine, lv.y - 0.45 - 0.3 * lv.spine);
+      L.p(ax - ar, ym, 0).p(tip.x, tip.y, 0).end();
+      if (i === 0) {
+        // the dens
+        const d0 = P(S.densFront - DENS_W / 2, 0).x, top = P(0, S.densTop).y;
+        L.ellipse([d0, top - 0.1 * k, 0], [(DENS_W / 2) * k, 0, 0], [0, 0, (DENS_W / 2) * k], 16);
+        for (const sd of [1, -1]) L.p(d0, hi.y, sd * (DENS_W / 2) * k).p(d0, top - 0.1 * k, sd * (DENS_W / 2) * k).end();
+      }
+    });
+    // the atlas: a ring from its anterior arch round the canal to its posterior arch, wide transverse processes
+    const ya = P(0, ATLAS_Y).y, front = P(S.densFront + 0.66, 0).x, back = P(S.levels[0].front - BODY_D - CANAL - 0.95, 0).x;
+    L.ellipse([(front + back) / 2, ya, 0], [(front - back) / 2, 0, 0], [0, 0, 1.35 * k], 32);
+    for (const sd of [1, -1]) L.p((front + back) / 2 + 0.3 * k, ya, sd * 1.3 * k).p((front + back) / 2 + 0.2 * k, ya - 0.1 * k, sd * 2.5 * k).end();
   }, false, "spine");
   group(fixed, V.blueDim, 0.85, 0.5, (L) => {
-    const cx = P(-4.9, 0).x;
-    for (let y = -4.4; y <= 11.0; y += 1.75) L.ellipse([cx, P(0, y).y, 0], [0.42 * k, 0, 0], [0, 0, 0.6 * k], 16);
-    for (const s of [1, -1]) L.p(cx, P(0, -4.6).y, s * 0.6 * k).p(cx, P(0, 11.4).y, s * 0.6 * k).end();
+    const S = spineOf(k), top = 9.8;
+    for (let y = -4.4; y <= top; y += 1.6) {
+      const w = CORD / 2 + (y > 9.4 ? Math.min(0.25, (y - 9.4) * 0.12) : 0);
+      L.ellipse([P(S.canalMid(y) - (y > 8.5 ? (y - 8.5) * 0.12 : 0), 0).x, P(0, y).y, 0], [w * k, 0, 0], [0, 0, w * 1.3 * k], 16);
+    }
+    for (const sd of [1, -1]) {
+      for (let y = -4.6; y <= top; y += 0.4) L.p(P(S.canalMid(y) - (y > 8.5 ? (y - 8.5) * 0.12 : 0), 0).x, P(0, y).y, sd * (CORD / 2) * 1.3 * k);
+      L.end();
+    }
   }, false, "spine");
 
   // ---- nasal cavity: the septum is the 2D outline; its side walls and the turbinates beside it

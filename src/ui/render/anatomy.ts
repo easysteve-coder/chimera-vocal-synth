@@ -14,8 +14,12 @@ import type { Vec } from "./geom.ts";
 import type { TelemetryMessage } from "../../worklet/protocol.ts";
 import type { VoiceModel } from "../analysis.ts";
 import { V, heat, pressureLevel } from "../colors.ts";
-import { beam, beamPts, chaikin, dot, handle, label, ring, seg, type Pt } from "./vector.ts";
-import { buildProfile, Gaze, jawFn, VIEW, type Profile } from "./profile.ts";
+import { beam, beamPts, chaikin, dot, handle, ink, label, labelWidth, ring, seg, type Pt } from "./vector.ts";
+import { bounds, hatch, shape, spongy, stipple, TISSUE, wash } from "./plate.ts";
+import { buildProfile, Gaze, jawFn, VIEW, wallX, type Profile } from "./profile.ts";
+
+/** a plate's lettering (label() inks it) */
+const TEXT_INK = V.blue;
 import { drawReadouts, type Slot } from "./readouts.ts";
 import { Expression } from "./expression.ts";
 
@@ -84,7 +88,7 @@ const ECHO_AGES = [0.09, 0.06, 0.03];
  * and reaches back to -8.7 cm; each bound has a little air. (VIEW, profile.ts's tighter crop
  * around the airway, is the duet page's.)
  */
-const HEAD = { x0: -9.4, x1: VIEW.x1, y0: VIEW.y0, y1: 23.5 };
+const HEAD = { x0: -11.3, x1: VIEW.x1, y0: VIEW.y0, y1: 23.5 };
 
 const smoothstep = (a: number, b: number, x: number): number => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -233,6 +237,165 @@ export class AnatomyRenderer {
     return o;
   }
 
+  // ------------------------------------------------------------------ the plate (ink.on)
+  /**
+   * The cut surfaces coloured as an anatomy atlas colours a median section: the soft tissue of head
+   * and neck flesh-toned, air (the airway, the nose, the trachea, the sinus) left light; bone with
+   * its cortex and the cancellous bone inside, the skull's vault two tables with the diploe
+   * between; muscle carmine, cartilage blue-grey, mucosa rose, the teeth ivory; the brain's grey
+   * cortex round paler white matter, the corpus callosum and the cerebellum's arbor vitae.
+   */
+  private shade(ctx: CanvasRenderingContext2D, model: VoiceModel, G: Profile, f: HumanFrame): void {
+    const pts = (v: Vec[]) => v.map((p) => this.P(p));
+    const s = Math.max(0.6, this.scale / 22);
+    const bone = (parts: Pt[][], rule: CanvasFillRule = "nonzero") => {
+      const p = shape(...parts), b = bounds(...parts);
+      wash(ctx, p, TISSUE.bone, 0.92, rule);
+      spongy(ctx, p, b, 3.6 * s, 0.5, undefined, rule);
+    };
+    const air = (q: Pt[]) => wash(ctx, shape(q), TISSUE.air, 0.95);
+    // the soft tissue of head and neck, then the air in it
+    const skin = [...pts(G.skinLower), ...pts(G.skinUpper)];
+    wash(ctx, shape(skin), TISSUE.flesh, 0.42);
+    stipple(ctx, shape(skin), bounds(skin), 4.2 * s, 0.45, 0.12, "#7a3b25");
+    // the airway above the glottis (below it the trachea's own lumen)
+    const above = (v: Vec[]) => v.filter((p) => p.y >= f.glottis.y);
+    air([...pts(above(f.outer)), ...pts(above(f.inner)).reverse()]);
+    air(pts(G.nasal));
+    const vel = f.velum[0];
+    air([...pts(G.nasopharynx), this.P(vel), this.P(G.palNasal[0]), this.P(G.nasal[0])]);
+    air([...pts(G.trachea[0]), ...pts(G.trachea[1]).reverse()]);
+    // the brain: grey cortex over the white matter, the corpus callosum white
+    const brain = pts(G.brain), skull = pts(G.skull);
+    wash(ctx, shape(brain), TISSUE.white, 1);
+    wash(ctx, shape(brain), TISSUE.grey, 0.28);
+    stipple(ctx, shape(brain), bounds(brain), 5.5 * s, 0.5, 0.22);
+    wash(ctx, shape(pts(G.callosum)), TISSUE.white, 0.95);
+    hatch(ctx, shape(pts(G.callosum)), bounds(pts(G.callosum)), 0.15, 2.2 * s, 0.4, 0.3);
+    wash(ctx, shape(pts(G.cerebellum)), TISSUE.grey, 0.35);
+    wash(ctx, shape(pts(G.pituitary)), TISSUE.mucosa, 0.7);
+    // the skull: its tables and diploe, the clivus and the base
+    bone([skull, brain], "evenodd");
+    air(pts(G.sphenoid));
+    // the cervical vertebrae and the atlas's arches; the discs fibrocartilage; the cord in its canal
+    bone([...G.vertebrae, ...G.arches].map(pts));
+    for (const d of G.discs) wash(ctx, shape(pts(d)), TISSUE.cartilage, 0.6);
+    wash(ctx, shape(pts(G.cords[0])), TISSUE.white, 0.95);
+    wash(ctx, shape(pts(G.cords[0])), TISSUE.grey, 0.3);
+    // the hard palate, the mandible's symphysis, the hyoid
+    bone([[...pts(G.palOral), ...pts(G.palNasal).reverse()]]);
+    if (G.jawLower.length > 2) bone([[...pts(G.jawLower), ...pts(G.jawUpper).reverse()]]);
+    bone([pts(G.hyoid)]);
+    // the geniohyoid and the oesophagus's wall: muscle
+    wash(ctx, shape(pts(G.floor)), TISSUE.muscle, 0.4);
+    wash(ctx, shape(pts(G.oesophagus)), TISSUE.muscle, 0.3);
+    // the turbinates: bone under mucosa
+    for (const tb of G.turbinates) wash(ctx, shape(pts(tb)), TISSUE.mucosa, 0.6);
+    // cartilage: the thyroid and the tracheal rings
+    for (const c of [G.thyroid, ...G.rings]) {
+      const q = pts(c);
+      wash(ctx, shape(q), TISSUE.cartilage, 0.65);
+      stipple(ctx, shape(q), bounds(q), 3.4 * s, 0.45, 0.35);
+    }
+    // the teeth, ivory
+    wash(ctx, shape(pts(f.upperTeeth)), TISSUE.tooth, 1);
+    wash(ctx, shape(pts(G.lowerTeeth)), TISSUE.tooth, 1);
+    // muscle: the tongue (its fibres are drawn over it); the soft palate's and the lips' mucosa and muscle
+    const tongue = pts(f.tongue);
+    wash(ctx, shape(tongue), TISSUE.muscle, 0.45);
+    hatch(ctx, shape(tongue), bounds(tongue), -0.35, 2.6 * s, 0.4, 0.22);
+    const velum = chaikin(pts(f.velum), 3);
+    wash(ctx, shape(velum), TISSUE.mucosa, 0.75);
+    for (const lip of [f.upperLip, f.lowerLip]) wash(ctx, shape(chaikin(pts(lip), 2)), TISSUE.lip, 0.65);
+    void model;
+  }
+
+  /** the brain's medial face drawn over its shading (plate only) */
+  private brainLines(ctx: CanvasRenderingContext2D, G: Profile): void {
+    const pts = (v: Vec[]) => v.map((p) => this.P(p));
+    beamPts(ctx, pts(G.callosum), V.blueMid, 1, { close: true });
+    beamPts(ctx, pts(G.cerebellum), V.blueMid, 1, { close: true });
+    beamPts(ctx, pts(G.pons), V.blueDim, 0.9);
+    beamPts(ctx, pts(G.tentorium), V.blueDim, 1);
+    for (const l of G.sulci) beamPts(ctx, pts(l), V.blueDim, 0.9);
+    for (const l of G.arbor) beamPts(ctx, pts(l), V.blueDim, 0.8);
+    beamPts(ctx, pts(G.sphenoid), V.blueDim, 0.9, { close: true });
+    beamPts(ctx, pts(G.pituitary), V.blueDim, 0.9, { close: true });
+  }
+
+  /**
+   * The parts named as a plate names them, in Latin (Terminologia Anatomica), each on a hairline
+   * from its name to the part. Only what the section shows is named.
+   */
+  private nameParts(ctx: CanvasRenderingContext2D, model: VoiceModel, G: Profile, f: HumanFrame, a: HumanArtic): void {
+    const k = model.tract.scale;
+    const mean = (v: Vec[]): Vec => ({ x: v.reduce((s, p) => s + p.x, 0) / v.length, y: v.reduce((s, p) => s + p.y, 0) / v.length });
+    const lips = faceHandles(model, f, a).find((h) => h.id === "lips")!.pos;
+    const g = f.glottis;
+    const size = Math.max(11, Math.min(15, this.scale * 0.55));
+    const o = { size, color: TEXT_INK };
+    // inside their part, where there is room: no hairline
+    const inside: [string, Vec][] = [
+      ["Cerebrum", { x: mean(G.brain).x, y: mean(G.brain).y + 3.1 * k }],
+      ["Cavitas nasi", { x: mean(G.nasal).x, y: mean(G.nasal).y + 1.15 * k }],
+      ["Lingua", { x: f.tongueCenter.x, y: f.tongueCenter.y - 1.1 * k }],
+    ];
+    for (const [name, p] of inside) label(ctx, name, this.X(p), this.Y(p) + size * 0.35, { ...o, align: "center" });
+    // the rest in two columns, behind the neck and in front of the face, each on a hairline to its part
+    const behind: [string, Vec][] = [
+      ["Palatum molle", f.velum[Math.floor(f.velum.length / 2)]],
+      ["Medulla spinalis", mean(G.cords[0])],
+      ["Pharynx", { x: wallX(7) * k, y: 7 * k }],
+      ["Epiglottis", f.epiglottis[1]],
+      ["Plica vocalis", mean(G.folds[0])],
+      ["Atlas", mean(G.arches[G.arches.length - 1])],
+      ["Axis", mean(G.vertebrae[0].slice(0, 3))],
+      ["Vertebrae cervicales", mean(G.vertebrae[Math.min(3, G.vertebrae.length - 1)])],
+      ["Discus intervertebralis", mean(G.discs[Math.min(4, G.discs.length - 1)])],
+      ["Cartilago thyroidea", mean(G.thyroid)],
+      ["Trachea", { x: g.x - 0.2 * k, y: g.y - 3.4 * k }],
+      ["Oesophagus", mean(G.oesophagus.slice(0, -1))],
+      ["Pars nasalis pharyngis", G.nasopharynx[Math.floor(G.nasopharynx.length / 2)]],
+      ["Clivus", G.clivus[0]],
+      ["Cerebellum", mean(G.cerebellum)],
+      ["Pons", G.pons[Math.floor(G.pons.length / 2)]],
+    ];
+    const front: [string, Vec][] = [
+      ["Corpus callosum", G.callosum[Math.floor(G.callosum.length * 0.28)]],
+      ["Hypophysis", mean(G.pituitary)],
+      ["Sinus sphenoidalis", mean(G.sphenoid)],
+      ["Palatum durum", G.palOral[4]],
+      ["Labia oris", lips],
+      ["Mandibula", mean(G.jawLower)],
+      ["Os hyoideum", mean(G.hyoid)],
+      ["M. geniohyoideus", mean(G.floor.slice(0, 4))],
+    ];
+    const widest = (list: [string, Vec][]) => Math.max(...list.map(([n]) => labelWidth(ctx, n, o)));
+    const backX = Math.max(widest(behind) + 6, this.X({ x: Math.min(...G.cords[0].map((p) => p.x)), y: 0 }) - 10);
+    const faceX = Math.max(...[...G.skinUpper, ...G.skinLower].map((p) => this.X(p))) + 14;
+    const frontX = Math.min(faceX, this.w - 6 - widest(front));
+    this.column(ctx, behind, backX, "right", size, o, this.h - size);
+    // the front column stays above the slots under the chin
+    this.column(ctx, front, frontX, "left", size, o, this.compact ? this.h - size : this.Y({ x: 0, y: 2.05 }) - size * 0.8);
+  }
+
+  /** names in a column at x, each at its part's height (pushed apart where they would touch), on a hairline */
+  private column(ctx: CanvasRenderingContext2D, list: [string, Vec][], x: number, align: "left" | "right", size: number, o: { size: number; color: string }, bottom: number): void {
+    const rows = list.map(([name, p]) => ({ name, p, y: this.Y(p) })).sort((u, v) => u.y - v.y);
+    const gap = size * 1.45;
+    for (let i = 1; i < rows.length; i++) rows[i].y = Math.max(rows[i].y, rows[i - 1].y + gap);
+    const over = rows.length ? rows[rows.length - 1].y - bottom : 0;
+    if (over > 0) for (const r of rows) r.y -= over;
+    for (let i = rows.length - 2; i >= 0; i--) rows[i].y = Math.min(rows[i].y, rows[i + 1].y - gap);
+    for (const r of rows) {
+      const px = this.X(r.p), py = this.Y(r.p);
+      const end = align === "right" ? x + 3 : x - 3;
+      seg(ctx, end, r.y - size * 0.3, px, py, V.blueDim, 0.6, { alpha: 0.85 });
+      dot(ctx, px, py, 1.3, V.blue, 0.9);
+      label(ctx, r.name, x, r.y, { ...o, align });
+    }
+  }
+
   // ------------------------------------------------------------------ main draw
   draw(
     ctx: CanvasRenderingContext2D,
@@ -246,23 +409,33 @@ export class AnatomyRenderer {
     this.clock += opts.dt;
     const G = this.geometry(model, f, a);
     const pts = (v: Vec[]) => v.map((p) => this.P(p));
-    const line = (v: Vec[], color: string, w: number, o: { alpha?: number; hot?: boolean; close?: boolean } = {}) => beamPts(ctx, pts(v), color, w, o);
+    const line = (v: Vec[], color: string, w: number, o: { alpha?: number; hot?: boolean; close?: boolean; dash?: number[] } = {}) => beamPts(ctx, pts(v), color, w, o);
+    if (ink.on) {
+      this.shade(ctx, model, G, f);
+      this.brainLines(ctx, G);
+    }
 
     // deep structures, dim blue
     line(G.inset, V.blueDim, 0.9, { alpha: 0.9 });
     line(G.skull, V.blueDim, 0.9, { close: true });
     line(G.brain, V.blueMid, 1.1, { close: true });
     line(G.sulcus, V.blueDim, 0.9);
-    line(G.eye, V.blueMid, 1.1);
+    // a plate's section passes beside the eye: drawn dashed, as atlases draw what lies outside the plane
+    const off = ink.on ? { dash: [2.5, 2.5] } : {};
+    line(G.eye, V.blueMid, 1.1, off);
     const k = model.tract.scale;
     const bulge = puffProfile(f, k, this.face.puff);
     const puffed = (v: Vec[]) => (bulge ? v.map(bulge) : v);
-    line(this.lens(G.eyeC, k, opts.dt), V.blueDim, 0.9, { alpha: 1 - smoothstep(0.45, 0.9, this.face.lid) });
-    for (const l of eyeFeatures(G.eyeC, k, this.face)) line(l.pts, V.blue, l.w, { alpha: l.alpha });
+    line(this.lens(G.eyeC, k, opts.dt), V.blueDim, 0.9, { alpha: 1 - smoothstep(0.45, 0.9, this.face.lid), ...off });
+    for (const l of eyeFeatures(G.eyeC, k, this.face)) line(l.pts, V.blue, l.w, { alpha: l.alpha, ...off });
     for (const v of G.vertebrae) line(v, V.blueDim, 1);
+    for (const v of G.arches) line(v, V.blueDim, 0.9);
+    for (const v of G.discs) line(v, V.blueDim, 0.7, { alpha: 0.6 });
     line(G.cords[0], V.blueDim, 0.8, { alpha: 0.8 });
-    line(G.cords[1], V.blueDim, 0.8, { alpha: 0.6 });
-    line(G.nasal, V.blueMid, 1, { close: true });
+    // open at the back: the choanae lead into the nasopharynx
+    line(G.nasal, V.blueMid, 1);
+    line(G.nasopharynx, V.blueMid, 1);
+    line(G.oesophagus, V.blueDim, 0.8, { alpha: 0.7 });
     for (const tb of G.turbinates) line(tb, V.blueDim, 0.9);
     line(G.palOral, V.blueMid, 1.1);
     line(G.palNasal, V.blueMid, 1.1);
@@ -318,13 +491,14 @@ export class AnatomyRenderer {
     // left open: its closing chord runs along the floor of the mouth
     beamPts(ctx, tongueOutline, V.green, 1.6, { hot: true });
     line(G.jawLower, V.red, 1.5, { hot: true });
-    line(G.jawUpper, V.red, 1, { alpha: 0.45 });
+    line(G.floor, V.red, 0.9, { alpha: 0.5 });
     const soft = (v: Vec[], it: number) => chaikin(v.map((p) => this.P(p)), it);
     beamPts(ctx, soft(puffed(f.upperLip), 2), V.pink, 1.5, { hot: true });
     beamPts(ctx, soft(puffed(f.lowerLip), 2), V.pink, 1.5, { hot: true });
     beamPts(ctx, soft(f.velum, 3), V.white, 1.25, { alpha: 0.92 });
 
     if (tele) this.drawTurbulence(ctx, model, f, tele);
+    if (ink.on && view.calipers) this.nameParts(ctx, model, G, f, a);
     if (view.calipers) this.drawCalipers(ctx, f);
     this.drawHandles(ctx, model, f, a, opts.hover, opts.drag);
     this.drawReadouts(ctx, opts.formants, opts.info, opts.slots);

@@ -2171,10 +2171,12 @@ input[type="range"]::-moz-range-thumb {
 }
 
 /* a row per line of the song (up to four) */
+/* drawn taller by its corner for a long song; never past half the window, so the roll keeps room */
 .lyrics textarea {
   height: auto;
   min-height: 30px;
-  resize: none;
+  max-height: 50vh;
+  resize: vertical;
   padding: 5px 10px;
   font-size: 13px;
 }
