@@ -177,6 +177,14 @@ export function finnishPhrases(text: string): Phrase[] {
   return call("fiPhrases", { text });
 }
 
+/**
+ * German text → phrases of segments. Its spelling rules are the G2P, so there is no dictionary to
+ * load (crates/chimera/src/phonetics/german.rs).
+ */
+export function germanPhrases(text: string): Phrase[] {
+  return call("dePhrases", { text });
+}
+
 // ------------------------------------------------------------------ planning
 
 export interface PlanOptions {

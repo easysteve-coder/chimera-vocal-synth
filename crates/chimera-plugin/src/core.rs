@@ -5,6 +5,7 @@
 //! [`Core::reset`] don't block, allocate or free. The audio thread only `try_lock`s, and what it
 //! replaces it hands back through [`Pending`] for the main thread to free.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
@@ -16,7 +17,8 @@ use chimera::math::{exp, midi_to_hz, pow};
 use chimera::phonetics::Syllable;
 use chimera::phonetics::beatbox::{BEAT_PRESETS, BeatStep, parse_beat};
 use chimera::phonetics::sing::LiveSyllable;
-use chimera::phonetics::syllables::lyrics_to_syllables;
+use chimera::phonetics::mandarin::MandarinLexicon;
+use chimera::phonetics::syllables::{Lang, lyrics_in};
 use chimera::voice::human_voice::{HumanVoice, SourcePatch, TELE_LABELS, VoiceTelemetry};
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +63,45 @@ const SPEECH_LEAD: f64 = 0.03;
 /// What Beatbox reports as latency, and how far after its point on the timeline each hit lands (s):
 /// a little more than the slowest sound's set-up (174 ms). See docs/plugin.md, "Beatbox".
 pub const BEAT_LATENCY: f64 = 0.18;
+/// What Sing reports as latency (s): while the host plays, each note is heard this much in advance,
+/// so its onset consonants can be sung before it and its vowel lands on the note, as a singer
+/// times them. Longer than the onset of the longest cluster a syllable keeps (a note whose onset
+/// takes longer starts as soon as it arrives). See docs/plugin.md, "Sing".
+pub const SING_LATENCY: f64 = 0.2;
+/// Host events waiting for their time in Sing while the host plays: more are played at once.
+const MAX_AHEAD: usize = 512;
+/// A note's onset, sung ahead, cuts the note before it short, but not below this (or how long it was played).
+const KEEP_BEFORE_ONSET: f64 = 0.06;
+
+/// What Sing holds back while the host plays.
+#[derive(Clone, Copy, Debug)]
+enum Ahead {
+    Host(Event),
+    /// a note-on, with the syllable it was planned for when it was heard
+    Sing(Event, usize),
+    /// the host's timeline jumped (a loop, a seek): its notes from before end here
+    Jump { restart: bool },
+}
+
+/// Did the timeline move other than by the last block? By samples where the host gives them, else
+/// by beats. Not across a tempo change: nih-plug makes samples up from beats and beats from seconds
+/// at the current tempo without saying so, and either moves when only the tempo changes.
+fn leapt(t: &Transport, was: &Transport, fs: f64) -> bool {
+    if !(t.playing && was.playing) || t.tempo != was.tempo {
+        return false;
+    }
+    let block = was.samples.max(64);
+    if let (Some(now), Some(last)) = (t.samples_at, was.samples_at) {
+        return (now - (last + was.samples as i64)).abs() > block as i64;
+    }
+    match (t.beats, was.beats, t.tempo) {
+        (Some(now), Some(last), Some(bpm)) if bpm > 0.0 => {
+            let per_sample = bpm / 60.0 / fs;
+            (now - (last + was.samples as f64 * per_sample)).abs() > block as f64 * per_sample
+        }
+        _ => false,
+    }
+}
 /// Host notes from this one up hum, this many semitones down; below it they are pads.
 const HUM_FROM: u8 = 60;
 const HUM_DOWN: u8 = 24;
@@ -153,6 +194,8 @@ struct Hum {
 pub struct Settings {
     pub version: u32,
     pub lyrics: String,
+    /// the language Latin-script lyrics and spoken words are read in (other scripts by their own)
+    pub lang: Lang,
     pub body: BodyMix,
     pub mode: Mode,
     /// the articulators changed from neutral
@@ -169,7 +212,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { version: 1, lyrics: DEFAULT_LYRICS.to_string(), body: BodyMix::MALE, mode: Mode::Sing, artic: ArticPatch::default(), tip_free: true, voiced: true, f0: 110.0, start_syllable: 0, speech: SpeechSettings::default(), beat: BeatSettings::default() }
+        Settings { version: 1, lyrics: DEFAULT_LYRICS.to_string(), lang: Lang::En, body: BodyMix::MALE, mode: Mode::Sing, artic: ArticPatch::default(), tip_free: true, voiced: true, f0: 110.0, start_syllable: 0, speech: SpeechSettings::default(), beat: BeatSettings::default() }
     }
 }
 
@@ -184,11 +227,19 @@ pub struct VoiceParams {
     pub breathy: f32,
     pub rough: f32,
     pub fry: f32,
+    pub whisper: f32,
+    pub falsetto: f32,
+    pub belt: f32,
+    pub scream: f32,
+    pub chaos: f32,
+    pub growl: f32,
     pub glide: f32,
     pub ring: f32,
     pub restart: bool,
     /// MIDI channels 1–15 are MPE note channels, each with its own bend and slide
     pub mpe: bool,
+    /// Sing's timing for playing in: no lead, no latency (see the `live` parameter)
+    pub live: bool,
 }
 
 /// What the host says about the transport this block.
@@ -197,6 +248,8 @@ pub struct Transport {
     pub playing: bool,
     /// where it is (beats where the host gives them), to notice a loop or a seek
     pub position: Option<f64>,
+    /// where it is in samples, if the host says: steady through tempo changes, to notice any jump
+    pub samples_at: Option<i64>,
     /// where it is in beats, and its tempo, if the host says
     pub beats: Option<f64>,
     pub tempo: Option<f64>,
@@ -285,8 +338,13 @@ pub struct Prepared {
 
 impl Prepared {
     pub fn of(settings: &Settings, shared: &Shared) -> Prepared {
-        Prepared { syllables: lyrics_to_syllables(&settings.lyrics, g2p()), speech: plan_lines(&settings.speech, settings.body, g2p()), generation: shared.next_generation() }
+        Prepared { syllables: read_lyrics(&settings.lyrics, settings.lang), speech: plan_lines(&settings.speech, settings.lang, settings.body, g2p()), generation: shared.next_generation() }
     }
+}
+
+/// Lyrics → sung syllables, Latin script read as `lang` (Han characters have no lexicon here).
+pub fn read_lyrics(text: &str, lang: Lang) -> Vec<Syllable> {
+    lyrics_in(text, g2p(), &MandarinLexicon::new(), lang)
 }
 
 /// The spoken lines and the last one-shot, for the editor to show. Each set of plans has a
@@ -639,6 +697,21 @@ pub struct Core {
     close_mic: CloseMic,
     /// keys humming in Beatbox, oldest first
     hums: Vec<Hum>,
+    /// Sing while the host plays: what was heard and the sample (on `clock`) each is due. In the
+    /// order heard, and so in time order too: a note-on moved earlier takes what is before it along.
+    ahead: VecDeque<(u64, Ahead)>,
+    /// samples rendered since the start
+    clock: u64,
+    /// nothing heard later may be moved before this (the last note-on, all-off or jump queued)
+    barrier: u64,
+    /// the last note-on queued: when it was heard, and when it is due
+    ahead_on: (u64, u64),
+    /// the syllable the next note heard will sing, the note-ons queued, and the host's keys as of the events heard
+    plan_next: usize,
+    /// the syllable of the note heard last (sounding, or queued), for a legato onset's coda
+    plan_last: Option<usize>,
+    ahead_sings: usize,
+    heard_keys: u128,
     /// samples until the next telemetry snapshot
     tele_due: i64,
     tele_every: i64,
@@ -660,6 +733,9 @@ impl Core {
         drop(frame);
 
         engine.set_body(settings.body);
+        // an instance that isn't sounding costs nothing: a host with several of them on one audio
+        // thread had each simulate an idle airway at full cost
+        engine.set_sleep(true);
         let mut singer = Singer::new();
         singer.body = settings.body;
         let _ = singer.set_syllables(syllables_from(&prepared.syllables));
@@ -712,6 +788,14 @@ impl Core {
             mic_on: settings.beat.mic,
             close_mic: CloseMic::new(sample_rate),
             hums: Vec::with_capacity(2 * 128),
+            ahead: VecDeque::with_capacity(MAX_AHEAD),
+            clock: 0,
+            barrier: 0,
+            ahead_on: (0, 0),
+            plan_next: 0,
+            plan_last: None,
+            ahead_sings: 0,
+            heard_keys: 0,
             tele_due: 0,
             tele_every: (sample_rate / TELEMETRY_RATE) as i64,
         };
@@ -739,9 +823,14 @@ impl Core {
         self.speech_cursor
     }
 
-    /// The latency to report to the host: only Beatbox has any.
+    /// The latency to report to the host: Beatbox's and Sing's (for their notes' lead-in).
     pub fn latency_samples(&self) -> u32 {
-        if self.mode == Mode::Beatbox { (BEAT_LATENCY * self.engine.sample_rate).round() as u32 } else { 0 }
+        match self.mode {
+            Mode::Beatbox => (BEAT_LATENCY * self.engine.sample_rate).round() as u32,
+            Mode::Sing if self.params.live => 0,
+            Mode::Sing => (SING_LATENCY * self.engine.sample_rate).round() as u32,
+            Mode::Play | Mode::Speak => 0,
+        }
     }
 
     fn apply_params(&mut self) {
@@ -757,6 +846,12 @@ impl Core {
             breathiness: Some(p.breathy as f64),
             roughness: Some(p.rough as f64),
             fry: Some(p.fry as f64),
+            whisper: Some(p.whisper as f64),
+            falsetto: Some(p.falsetto as f64),
+            belt: Some(p.belt as f64),
+            scream: Some(p.scream as f64),
+            chaos: Some(p.chaos as f64),
+            growl: Some(p.growl as f64),
             glide: Some(p.glide as f64),
             ..Default::default()
         });
@@ -898,8 +993,18 @@ impl Core {
         }
     }
 
-    /// Stop everything the keys are doing.
+    /// Stop everything the keys are doing, and what was heard ahead.
     fn stop_notes(&mut self) {
+        self.ahead.clear();
+        self.heard_keys = 0;
+        self.ahead_sings = 0;
+        self.barrier = 0;
+        self.ahead_on = (0, 0);
+        self.halt();
+    }
+
+    /// Stop everything the keys are doing now (an all-off from the queue: what was heard after it stays).
+    fn halt(&mut self) {
         self.singer.stop_all(&mut self.engine);
         self.play_keys.clear();
         self.host_keys = 0;
@@ -1074,6 +1179,7 @@ impl Core {
         if let Some(syllables) = p.syllables.take() {
             p.retired_syllables = Some(self.singer.set_syllables(syllables));
             self.start_syllable = 0;
+            self.plan_next = 0; // notes already heard keep theirs (clamped to the new lyrics)
         }
         if let Some(new) = p.speech.take() {
             p.retired_speech = Some(std::mem::replace(&mut self.speech, new.plans));
@@ -1112,6 +1218,8 @@ impl Core {
         }
         if let Some(i) = p.cursor.take() {
             self.singer.set_cursor(i);
+            // for the next note heard: one heard already sings what it was planned with
+            self.plan_next = self.singer.cursor();
             // picked while stopped: that is where playing starts from
             if !self.transport.playing {
                 self.start_syllable = self.singer.cursor();
@@ -1206,9 +1314,27 @@ impl Core {
     fn follow_transport(&mut self, t: Transport, shared: &Shared) {
         let was = self.transport;
         let started = t.playing && !was.playing;
-        let jumped = t.playing && was.playing && matches!((t.position, was.position), (Some(now), Some(last)) if now < last - 1e-3);
-        if (started || jumped) && self.params.restart {
+        // back: by samples where the host gives them; beats made up at a new tempo move without a jump
+        let jumped = t.playing
+            && was.playing
+            && t.tempo == was.tempo
+            && match (t.samples_at, was.samples_at) {
+                (Some(now), Some(last)) => now < last,
+                _ => matches!((t.position, was.position), (Some(now), Some(last)) if now < last - 1e-3),
+            };
+        let restart = (started || jumped) && self.params.restart;
+        if self.mode == Mode::Sing && t.playing && (jumped || leapt(&t, &was, self.engine.sample_rate)) {
+            // what was heard before belongs before the jump, and is heard so once the host compensates:
+            // it plays out, and the jump comes after it
+            if self.params.live {
+                self.run(Ahead::Jump { restart });
+            } else {
+                self.queue(Ahead::Jump { restart });
+            }
+        } else if restart {
             self.singer.set_cursor(self.start_syllable);
+        }
+        if restart {
             self.speech_cursor = self.speech_start;
         }
         if was.playing && !t.playing {
@@ -1224,14 +1350,123 @@ impl Core {
         self.host_playing = transport.playing;
         self.intake(shared);
         if *params != self.params {
+            let to_live = params.live && !self.params.live;
             self.params = *params;
             self.apply_params();
+            if to_live {
+                // what was heard ahead plays now, in order: from here on nothing waits
+                while let Some((_, q)) = self.ahead.pop_front() {
+                    self.run(q);
+                }
+            }
         }
         self.follow_transport(transport, shared);
     }
 
-    /// A host event. Render up to its sample first.
+    /// A host event. Render up to its sample first. In Sing, while the host plays (and compensates
+    /// the reported latency), it is played `SING_LATENCY` later, a note-on earlier by its onset.
     pub fn event(&mut self, ev: Event) {
+        if self.mode == Mode::Sing && self.host_playing && !self.params.live {
+            self.queue(Ahead::Host(ev));
+        } else {
+            self.play(ev);
+        }
+    }
+
+    /// Sing ahead: queue what was heard for its time.
+    fn queue(&mut self, q: Ahead) {
+        if self.ahead.len() >= MAX_AHEAD {
+            // out of room (no allocation here): everything heard plays now, still in order
+            while let Some((_, q)) = self.ahead.pop_front() {
+                self.run(q);
+            }
+        }
+        if self.ahead.is_empty() {
+            self.plan_next = self.singer.cursor();
+            self.plan_last = self.singer.sung();
+        }
+        let fs = self.engine.sample_rate;
+        let latency = (SING_LATENCY * fs).round() as u64;
+        let mut due = self.clock + latency;
+        let mut q = q;
+        match q {
+            Ahead::Host(ev @ Event::NoteOn { midi, .. }) => {
+                let bit = 1u128 << (midi & 127);
+                let legato = self.heard_keys & !bit != 0;
+                let syl = self.plan_next;
+                let lead = self.singer.vowel_lead(syl, self.plan_last, midi & 127, legato);
+                self.plan_last = Some(syl);
+                self.plan_next = (syl + 1) % self.singer.syllable_count();
+                self.ahead_sings += 1;
+                q = Ahead::Sing(ev, syl);
+                // as early as its onset needs, but after what was heard earlier, and the note before
+                // keeps the time it was played for, up to `KEEP_BEFORE_ONSET`
+                let (heard, last_due) = self.ahead_on;
+                let keep = (self.clock - heard).min((KEEP_BEFORE_ONSET * fs).round() as u64);
+                due = (due - ((lead * fs).round().max(0.0) as u64).min(latency)).max(self.barrier).max(last_due + keep);
+                self.barrier = due;
+                self.ahead_on = (self.clock, due);
+                self.heard_keys |= bit;
+            }
+            Ahead::Host(Event::NoteOff { midi }) => self.heard_keys &= !(1u128 << (midi & 127)),
+            Ahead::Host(Event::AllOff) => {
+                self.barrier = due;
+                self.heard_keys = 0;
+            }
+            // not a barrier: the first note after it may start its onset before it, and the old notes
+            // end there (as a note's onset cuts the one before it)
+            Ahead::Jump { restart } => {
+                self.heard_keys = 0;
+                if restart {
+                    self.plan_next = self.start_syllable.min(self.singer.syllable_count() - 1);
+                }
+            }
+            Ahead::Host(_) | Ahead::Sing(..) => {}
+        }
+        // what was heard just before a note-on moved earlier (the last note's end, the new note's
+        // channel bend) comes along, so the order stays as heard
+        for (d, _) in self.ahead.iter_mut().rev() {
+            if *d <= due {
+                break;
+            }
+            *d = due;
+        }
+        self.ahead.push_back((due, q));
+    }
+
+    /// Something queued, now that it is due.
+    fn run(&mut self, q: Ahead) {
+        match q {
+            Ahead::Host(Event::AllOff) => self.halt(),
+            Ahead::Host(ev) => self.play(ev),
+            Ahead::Sing(ev, syl) => {
+                self.singer.set_cursor(syl);
+                self.play(ev);
+                self.ahead_sings -= 1;
+                if self.ahead_sings == 0 {
+                    // the last one heard: from here on what was picked since (or simply the next)
+                    self.singer.set_cursor(self.plan_next);
+                }
+            }
+            Ahead::Jump { restart } => {
+                // the host's notes from before the jump end here, whether or not it sends their ends
+                let keys = self.host_keys & !self.ui_keys;
+                self.host_keys = 0;
+                for midi in 0..128u8 {
+                    if keys & (1u128 << midi) != 0 {
+                        self.lift(midi);
+                    }
+                }
+                if restart {
+                    self.singer.set_cursor(self.start_syllable);
+                }
+                self.follow_expression();
+            }
+        }
+    }
+
+    /// A host event, now.
+    fn play(&mut self, ev: Event) {
         match ev {
             Event::NoteOn { midi, velocity, channel } => {
                 let midi = midi & 127;
@@ -1296,6 +1531,28 @@ impl Core {
     }
 
     pub fn render(&mut self, out: &mut [f32]) {
+        let mut rest = out;
+        while let Some(&(due, q)) = self.ahead.front() {
+            if due > self.clock {
+                let n = ((due - self.clock) as usize).min(rest.len());
+                if n == 0 {
+                    break;
+                }
+                let (now, later) = std::mem::take(&mut rest).split_at_mut(n);
+                self.render_now(now);
+                rest = later;
+                if due > self.clock {
+                    break; // the block ended first
+                }
+            }
+            self.ahead.pop_front();
+            self.run(q);
+        }
+        self.render_now(rest);
+    }
+
+    fn render_now(&mut self, out: &mut [f32]) {
+        self.clock += out.len() as u64;
         for left in &mut self.slide_landing {
             *left = left.saturating_sub(out.len());
         }

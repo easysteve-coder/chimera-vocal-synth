@@ -80,6 +80,21 @@ pub struct ChimeraParams {
     pub rough: FloatParam,
     #[id = "fry"]
     pub fry: FloatParam,
+    /// the ways of singing, mixed on top of the voice (whisper, falsetto, belting, scream)
+    #[id = "whisper"]
+    pub whisper: FloatParam,
+    #[id = "falsetto"]
+    pub falsetto: FloatParam,
+    #[id = "belt"]
+    pub belt: FloatParam,
+    #[id = "scream"]
+    pub scream: FloatParam,
+    /// the true folds' vibration broken up by hand (a rasp)
+    #[id = "chaos"]
+    pub chaos: FloatParam,
+    /// the aryepiglottic folds vibrating at half the rate over a low larynx (a growl)
+    #[id = "growl"]
+    pub growl: FloatParam,
     #[id = "glide"]
     pub glide: FloatParam,
     /// the singer's ring: the tube narrowed just above the folds
@@ -91,6 +106,11 @@ pub struct ChimeraParams {
     /// MIDI channels 1–15 are MPE note channels (lower zone)
     #[id = "mpe"]
     pub mpe: BoolParam,
+    /// Sing's timing: off ("Track"), notes are sung ahead of the host's time so a consonant lands
+    /// before the beat, and the plugin reports that lead as latency for the host to compensate;
+    /// on ("Live"), every note sounds the moment it is played, with no latency, as for playing in
+    #[id = "live"]
+    pub live: BoolParam,
     #[persist = "settings"]
     pub settings: RwLock<Settings>,
     /// the editor window's size (points)
@@ -115,10 +135,17 @@ impl Default for ChimeraParams {
             breathy: percent("Breathy", s.breathiness),
             rough: percent("Rough", s.roughness),
             fry: percent("Fry", s.fry),
+            whisper: percent("Whisper", s.whisper),
+            falsetto: percent("Falsetto", s.falsetto),
+            belt: percent("Belt", s.belt),
+            scream: percent("Scream", s.scream),
+            chaos: percent("Chaos", s.chaos),
+            growl: percent("Growl", s.growl),
             glide: FloatParam::new("Glide", s.glide as f32, FloatRange::Skewed { min: 0.005, max: 0.6, factor: FloatRange::skew_factor(-2.0) }).with_unit(" ms").with_value_to_string(Arc::new(|v| format!("{:.0}", v * 1000.0))).with_string_to_value(Arc::new(|t| t.trim().trim_end_matches("ms").trim().parse::<f32>().ok().map(|v| v / 1000.0))),
             ring: percent("Ring", 0.0),
             restart: BoolParam::new("Restart Lyrics On Play", true),
             mpe: BoolParam::new("MPE", true),
+            live: BoolParam::new("Live Timing", false),
             settings: RwLock::new(Settings::default()),
             window: RwLock::new(bridge::WINDOW_DEFAULT),
         }
@@ -136,10 +163,17 @@ impl ChimeraParams {
             breathy: self.breathy.value(),
             rough: self.rough.value(),
             fry: self.fry.value(),
+            whisper: self.whisper.value(),
+            falsetto: self.falsetto.value(),
+            belt: self.belt.value(),
+            scream: self.scream.value(),
+            chaos: self.chaos.value(),
+            growl: self.growl.value(),
             glide: self.glide.value(),
             ring: self.ring.value(),
             restart: self.restart.value(),
             mpe: self.mpe.value(),
+            live: self.live.value(),
         }
     }
 }
@@ -193,6 +227,17 @@ impl Plugin for Chimera {
         self.params.clone()
     }
 
+    // A project saved before the ways of singing has no value for them, and nih-plug leaves a
+    // parameter a state doesn't name as it was: restored into an instance with a scream set, the
+    // old project would scream. Such a project sings plainly (0 %), as it did.
+    fn filter_state(state: &mut PluginState) {
+        for id in ["whisper", "falsetto", "belt", "scream", "chaos", "growl"] {
+            state.params.entry(id.to_string()).or_insert(nih_plug::wrapper::state::ParamValue::F32(0.0));
+        }
+        // and it was timed for the track
+        state.params.entry("live".to_string()).or_insert(nih_plug::wrapper::state::ParamValue::Bool(false));
+    }
+
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn editor(&mut self, _async_executor: AsyncExecutor<Self>) -> Option<Box<dyn Editor>> {
         Some(Box::new(editor::WebEditor::new(self.params.clone(), self.shared.clone())))
@@ -237,7 +282,7 @@ impl Plugin for Chimera {
         let ok = catch_unwind(AssertUnwindSafe(|| {
             let t = context.transport();
             let beats = t.pos_beats();
-            let transport = Transport { playing: t.playing, position: beats.or_else(|| t.pos_samples().map(|s| s as f64)), beats, tempo: t.tempo, samples: n };
+            let transport = Transport { playing: t.playing, position: beats.or_else(|| t.pos_samples().map(|s| s as f64)), samples_at: t.pos_samples(), beats, tempo: t.tempo, samples: n };
             core.begin_block(&params.voice(), transport, &shared);
             // Beatbox has latency and the other modes don't: nih-plug tells the host if this changed
             context.set_latency_samples(core.latency_samples());

@@ -379,6 +379,11 @@ export class AudioEngine {
     ipc({ type: "lyrics", text });
   }
 
+  /** The language Latin-script lyrics and spoken text are read in. */
+  pluginLang(lang: string): void {
+    ipc({ type: "lang", lang });
+  }
+
   pluginCursor(index: number): void {
     ipc({ type: "cursor", index });
   }

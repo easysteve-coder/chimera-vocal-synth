@@ -56,13 +56,32 @@ pub struct Engine {
     beat: BeatPlayer,
     /// a creature playing instead of the human voice (whose clock then stands still)
     creature: Option<CreatureVoice>,
+    /// sleep when idle: see [`Engine::set_sleep`]
+    sleep_enabled: bool,
+    asleep: bool,
+    /// this sub-block is silent: the engine was asleep and idle at its start
+    sub_asleep: bool,
+    /// samples of quiet, idle output in a row, and this sub-block's peak so far
+    quiet: usize,
+    sub_peak: f32,
+    /// samples left of a glide to a changed target, during which the engine stays awake
+    settle: usize,
 }
+
+/// How long a changed target keeps the engine awake (s): longer than the plugin's slowest glide
+/// (600 ms).
+const SLEEP_SETTLE: f64 = 0.8;
+
+/// Output under this (about −100 dBFS) counts as quiet for sleeping.
+const SLEEP_QUIET: f32 = 1e-5;
+/// Quiet and idle this long (s) before the engine sleeps.
+const SLEEP_AFTER: f64 = 0.5;
 
 impl Engine {
     pub fn new(sample_rate: f64) -> Engine {
         crate::init();
         let body = BodyMix::MALE;
-        Engine { sample_rate, body, voice: Self::make_voice(sample_rate, body), gate_level: 0.0, pos: 0, scratch: Vec::with_capacity(MAX_SCHEDULE), beat: BeatPlayer::new(), creature: None }
+        Engine { sample_rate, body, voice: Self::make_voice(sample_rate, body), gate_level: 0.0, pos: 0, scratch: Vec::with_capacity(MAX_SCHEDULE), beat: BeatPlayer::new(), creature: None, sleep_enabled: false, asleep: false, sub_asleep: false, quiet: 0, sub_peak: 0.0, settle: 0 }
     }
 
     fn make_voice(fs: f64, body: BodyMix) -> HumanVoice {
@@ -126,23 +145,48 @@ impl Engine {
         self.beat.body = body;
         self.beat.rebase(self.voice.clock - prev.clock);
         self.beat.rewind(self.voice.clock);
+        // the new voice glides to what the old one was set to: awake until it's there
+        self.stir();
         self.info()
     }
 
     pub fn set_artic(&mut self, values: &ArticPatch, tip_free: Option<bool>) {
+        let before = (self.voice.artic.target, self.voice.artic.tip_free);
         self.voice.set_articulation(values, tip_free);
+        if (self.voice.artic.target, self.voice.artic.tip_free) != before {
+            self.stir();
+        }
     }
 
     pub fn set_source(&mut self, values: &SourcePatch) {
+        let before = self.voice.source;
         self.voice.set_source(values);
+        if self.voice.source != before {
+            self.stir();
+        }
     }
 
     /// Bend the voice's pitch by this ratio (1: none), on top of whatever it is singing.
     pub fn set_bend(&mut self, ratio: f64) {
+        if ratio != self.voice.bend {
+            self.stir();
+        }
         self.voice.bend = ratio;
     }
 
+    /// A target moved: stay awake while the voice glides to it, so a posture or a pitch set in a
+    /// pause is reached by the next note, as it is when the engine runs on.
+    fn stir(&mut self) {
+        if self.sleep_enabled {
+            self.settle = (SLEEP_SETTLE * self.sample_rate) as usize;
+            self.quiet = 0;
+        }
+    }
+
     pub fn set_gate(&mut self, level: f64) {
+        if level != self.gate_level {
+            self.stir();
+        }
         self.gate_level = level;
         self.voice.set_gate(level);
         if let Some(c) = self.creature.as_mut() {
@@ -240,21 +284,86 @@ impl Engine {
         self.voice.clock
     }
 
-    /// Render `out.len()` samples.
+    /// Sleep when idle (a plugin's choice; off by default, so offline renders and tests run every
+    /// sample). Nothing scheduled or still to sound, no breath held, no beat, no creature, and the
+    /// output quiet for [`SLEEP_AFTER`]: the airway stops (its clock runs on) and the output is
+    /// silence. The first gesture scheduled, breath set, beat started or target changed wakes it on
+    /// the sample of the next `render` (a host splits its blocks at events), from the state it fell
+    /// asleep in (silent and at rest, so it continues as if it had run on); a changed target keeps
+    /// it awake for [`SLEEP_SETTLE`], while the voice glides there. Idle instances then cost next to
+    /// nothing, where each cost as much as a singing one.
+    pub fn set_sleep(&mut self, on: bool) {
+        self.sleep_enabled = on;
+        if !on {
+            self.asleep = false;
+            self.sub_asleep = false;
+            self.quiet = 0;
+            self.sub_peak = 0.0;
+            self.settle = 0;
+        }
+    }
+
+    /// Whether the engine is asleep (see [`Engine::set_sleep`]).
+    pub fn asleep(&self) -> bool {
+        self.asleep
+    }
+
+    /// Nothing will sound unless something new arrives.
+    fn idle(&self) -> bool {
+        self.settle == 0 && self.voice.pitch_settled() && self.creature.is_none() && self.gate_level <= 0.0 && !self.beat.playing && !self.beat.following() && self.voice.score.end <= self.voice.clock
+    }
+
+    /// Render `out.len()` samples. Sleeping is decided at sub-block boundaries on the engine's own
+    /// sample count, so the output doesn't depend on how a host cuts its blocks.
     pub fn render(&mut self, out: &mut [f32]) {
+        // something arrived (a host splits its block at each event): wake on this very sample, not
+        // at the next sub-block. The sequencer still ticks only on the sub-block grid
+        if self.sub_asleep && !self.idle() {
+            self.sub_asleep = false;
+            self.asleep = false;
+            self.quiet = 0;
+        }
         let mut i = 0;
         while i < out.len() {
             let phase = (self.pos % SUB_BLOCK as u64) as usize;
             if phase == 0 {
-                self.sub_block_start();
+                self.sub_asleep = self.asleep && self.idle();
+                if self.asleep && !self.sub_asleep {
+                    self.asleep = false;
+                    self.quiet = 0;
+                }
+                if !self.sub_asleep {
+                    self.sub_block_start();
+                }
             }
             let n = (SUB_BLOCK - phase).min(out.len() - i);
-            match self.creature.as_mut() {
-                Some(c) => c.render(&mut out[i..i + n]),
-                None => self.voice.render(&mut out[i..i + n]),
+            let part = &mut out[i..i + n];
+            if self.sub_asleep {
+                part.fill(0.0);
+                self.voice.skip(n);
+            } else {
+                match self.creature.as_mut() {
+                    Some(c) => c.render(part),
+                    None => self.voice.render(part),
+                }
+                if self.sleep_enabled {
+                    self.sub_peak = part.iter().fold(self.sub_peak, |m, x| m.max(x.abs()));
+                    self.settle = self.settle.saturating_sub(n);
+                }
             }
             i += n;
             self.pos += n as u64;
+            if self.sleep_enabled && !self.sub_asleep && self.pos % SUB_BLOCK as u64 == 0 {
+                if self.sub_peak < SLEEP_QUIET && self.idle() {
+                    self.quiet += SUB_BLOCK;
+                    if self.quiet as f64 >= SLEEP_AFTER * self.sample_rate {
+                        self.asleep = true;
+                    }
+                } else {
+                    self.quiet = 0;
+                }
+                self.sub_peak = 0.0;
+            }
         }
     }
 

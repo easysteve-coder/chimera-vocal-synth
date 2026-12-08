@@ -3,7 +3,7 @@
 use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix};
 use chimera::engine::Engine;
 use chimera::phonetics::beatbox::{BeatStep, parse_beat};
-use chimera::phonetics::syllables::lyrics_to_syllables;
+use chimera::phonetics::syllables::{Lang, lyrics_to_syllables};
 use chimera::voice::human_voice::SourcePatch;
 use chimera_plugin::core::{Core, Event, Mode, Prepared, Settings, Shared, Transport, UiNote, VoiceParams};
 use chimera_plugin::g2p;
@@ -36,7 +36,7 @@ unsafe impl GlobalAlloc for Counting {
 static A: Counting = Counting;
 
 fn params() -> VoiceParams {
-    VoiceParams { vibrato: 35.0, vibrato_rate: 6.0, breath: 8.0, pressed: 0.5, bright: 0.25, breathy: 0.15, rough: 0.1, fry: 0.0, glide: 0.06, ring: 0.0, restart: true, mpe: true }
+    VoiceParams { vibrato: 35.0, vibrato_rate: 6.0, breath: 8.0, pressed: 0.5, bright: 0.25, breathy: 0.15, rough: 0.1, fry: 0.0, whisper: 0.0, falsetto: 0.0, belt: 0.0, scream: 0.0, chaos: 0.0, growl: 0.0, glide: 0.06, ring: 0.0, restart: true, mpe: true, live: false }
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn the_audio_threads_path_does_not_allocate() {
     let mut lyrics = lyrics.into_iter();
     // a long line: it has to fit what the engine reserved
     let paragraph = "The quick brown fox jumps over the lazy dog, and the dog, who had seen it all before, did not look up. ".repeat(20);
-    let speeches: Vec<_> = ["One.\nTwo.", &paragraph].iter().map(|t| plan_lines(&SpeechSettings { text: t.to_string(), ..Default::default() }, BodyMix::MALE, g2p())).collect();
+    let speeches: Vec<_> = ["One.\nTwo.", &paragraph].iter().map(|t| plan_lines(&SpeechSettings { text: t.to_string(), ..Default::default() }, Lang::En, BodyMix::MALE, g2p())).collect();
     assert!(speeches[1][0].plan.gestures.len() > 1000, "{} gestures", speeches[1][0].plan.gestures.len());
     let mut speeches = speeches.into_iter();
     let pads: Vec<_> = (0..5).map(|_| plan_pad("ˈɑpɑ", BodyMix::MALE, 1.0)).collect();
@@ -149,7 +149,7 @@ fn the_audio_threads_path_does_not_allocate() {
         measured(&mut c, &params(), t, &mut buf, &[]);
         // Beatbox, following the host: steps, pads, both owners' keys, the close mic, a new pattern
         shared.edit(|p| p.mode = Some(Mode::Beatbox));
-        let at = |beats: f64| Transport { playing: true, position: Some(beats), beats: Some(beats), tempo: Some(140.0), samples: 512 };
+        let at = |beats: f64| Transport { playing: true, position: Some(beats), beats: Some(beats), tempo: Some(140.0), samples: 512, ..Default::default() };
         measured(&mut c, &params(), at(0.0), &mut buf, &[Event::NoteOn { midi: 36, velocity: 110.0, channel: 0 }]);
         measured(&mut c, &params(), at(0.03), &mut buf, &[Event::NoteOn { midi: 64, velocity: 96.0, channel: 0 }, Event::NoteOn { midi: 38, velocity: 90.0, channel: 0 }]);
         shared.ui_note(UiNote { midi: 64, velocity: 96.0, on: true });

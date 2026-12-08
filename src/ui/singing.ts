@@ -33,7 +33,7 @@ export const roll: { notes: RollNote[] } = { notes: [] };
 
 export const DEFAULT_LYRICS = "Hello there, I am a voice made of air.";
 /** the opening words in each language (choosing the other language swaps one for the other) */
-const DEFAULT_LYRICS_OF: Record<Lang, string> = { en: DEFAULT_LYRICS, tr: "Merhaba, ben havadan yapılmış bir sesim.", fi: "Hei, olen ilmasta tehty ääni." };
+const DEFAULT_LYRICS_OF: Record<Lang, string> = { en: DEFAULT_LYRICS, tr: "Merhaba, ben havadan yapılmış bir sesim.", fi: "Hei, olen ilmasta tehty ääni.", de: "Hallo, ich bin eine Stimme aus Luft." };
 
 /** sung when the lyrics are empty */
 const AH: Syllable = { text: "ah", onset: [], nucleus: { ipa: "ɑ", stress: 1 }, coda: [], wordEnd: true, phraseEnd: false };
@@ -48,6 +48,9 @@ interface SingState {
   cursor: number;
   /** vibrato depth on held vowels (cents) */
   vibrato: number;
+  /** the plugin's timing: false sings ahead of the track's time (a consonant lands before the
+   *  beat; the host compensates the latency), true sounds each note the moment it is played */
+  live: boolean;
   /** the tune Sing sings the words to (a TUNES id) */
   tune: string;
   /** the tune's tempo, as a multiple of its own */
@@ -62,6 +65,7 @@ interface SingState {
   setLang: (lang: Lang) => void;
   setCursor: (i: number) => void;
   setVibrato: (cents: number) => void;
+  setLive: (on: boolean) => void;
   setTune: (id: string) => void;
   setTempo: (x: number) => void;
   setKey: (semitones: number) => void;
@@ -81,7 +85,7 @@ function kept(): { lyrics: string; lang: Lang; tune: string; tempo: number; key:
     if (!k) return d;
     return {
       lyrics: typeof k.lyrics === "string" ? k.lyrics : d.lyrics,
-      lang: k.lang === "tr" || k.lang === "fi" ? k.lang : d.lang,
+      lang: k.lang === "tr" || k.lang === "fi" || k.lang === "de" ? k.lang : d.lang,
       tune: TUNES.some((t) => t.id === k.tune) ? (k.tune as string) : d.tune,
       tempo: typeof k.tempo === "number" && k.tempo >= 0.5 && k.tempo <= 1.5 ? k.tempo : d.tempo,
       key: typeof k.key === "number" && Math.abs(k.key) <= 12 ? Math.round(k.key) : d.key,
@@ -101,6 +105,7 @@ export const useSing = create<SingState>((set, get) => ({
   syllables: lyricsToSyllables(atLoad.lyrics, atLoad.lang),
   cursor: 0,
   vibrato: 35,
+  live: false,
   tune: atLoad.tune,
   tempo: atLoad.tempo,
   key: atLoad.key,
@@ -120,6 +125,12 @@ export const useSing = create<SingState>((set, get) => ({
   setLang: (lang) => {
     const s = get();
     if (lang === s.lang) return;
+    if (inPlugin) {
+      // Rust reads the lyrics and the spoken text in it: the syllables come back with the next polls
+      set({ lang });
+      engine.pluginLang(lang);
+      return;
+    }
     stopDemo();
     // the other language's opening words give way to this one's
     const lyrics = s.lyrics === DEFAULT_LYRICS_OF[s.lang] ? DEFAULT_LYRICS_OF[lang] : s.lyrics;
@@ -133,6 +144,10 @@ export const useSing = create<SingState>((set, get) => ({
   setVibrato: (cents) => {
     set({ vibrato: cents });
     if (inPlugin) setParam("vibrato", cents);
+  },
+  setLive: (on) => {
+    set({ live: on });
+    if (inPlugin) setParam("live", on);
   },
   setTune: (id) => {
     const words = TUNES.find((t) => t.id === id)?.lyrics;

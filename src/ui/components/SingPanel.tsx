@@ -14,8 +14,10 @@ import { SpectrumView } from "./SpectrumView.tsx";
 import { Chip, Screen } from "./Screen.tsx";
 import { LangPick } from "./LangPick.tsx";
 import { EncoderPages } from "./Encoder.tsx";
+import { raspEncoders, styleEncoders } from "./VoiceControls.tsx";
 import { noteName } from "./VoiceControls.tsx";
 import type { InfoFn } from "./AnatomyView.tsx";
+import { useTextHistory } from "../textHistory.ts";
 
 /** epilarynx narrowing for the singer's ring (measured: +3 to +12 dB at 2.4–3.6 kHz, adult male) */
 const RING = 0.85;
@@ -51,12 +53,16 @@ function Lyrics() {
   const setCursor = useSing((s) => s.setCursor);
   const at = demo ? sungAt : -1;
   const done = demo ? sungAt : cursor;
+  const history = useTextHistory(lyrics, setLyrics);
   return (
     <div className="lyrics">
       <textarea
         value={lyrics}
         onChange={(e) => setLyrics(e.target.value)}
-        onKeyDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          history.onKey(e);
+          e.stopPropagation();
+        }}
         rows={Math.min(4, lyrics.split("\n").length)}
         lang={lang}
         aria-label="Lyrics to sing"
@@ -82,11 +88,38 @@ function Lyrics() {
           </span>
         ))}
         {!syllables.length && <span className="dim">No words: the keys sing “ah”.</span>}
+        <Chip toggle={false} className="from-start" onClick={history.undo} disabled={!history.canUndo} title="Undo the last change to the words (⌘Z)">
+          Undo
+        </Chip>
+        <Chip toggle={false} className="from-start" onClick={history.redo} disabled={!history.canRedo} title="Redo (⇧⌘Z)">
+          Redo
+        </Chip>
         <Chip toggle={false} className="from-start" onClick={() => setCursor(0)} disabled={cursor === 0 && !demo}>
           From the start
         </Chip>
+        {inPlugin && <TimingChips />}
       </div>
     </div>
+  );
+}
+
+/**
+ * The plugin's timing. Track: notes are sung ahead of the track's time, so a word's consonant
+ * lands before the beat and its vowel on it (the host makes up the latency). Live: each note
+ * sounds the moment it is played, no latency, the consonant after the key as a singer's would.
+ */
+function TimingChips() {
+  const live = useSing((s) => s.live);
+  const setLive = useSing((s) => s.setLive);
+  return (
+    <>
+      <Chip on={!live} onClick={() => setLive(false)} title="Timing for the track: consonants land before the beat (the host compensates the latency)">
+        Track
+      </Chip>
+      <Chip on={live} onClick={() => setLive(true)} title="Timing for playing live: every note sounds the moment it is played, no latency">
+        Live
+      </Chip>
+    </>
   );
 }
 
@@ -122,6 +155,8 @@ function SongControls() {
             { label: "Ring", value: epilarynx, min: 0, max: 1, onChange: (v) => setArtic({ epilarynx: v }), format: (v) => ({ value: String(Math.round(v * 100)), unit: "%" }) },
           ],
         },
+        styleEncoders(source, setSource),
+        raspEncoders(source, setSource),
         // the tune's speed and key, from the next time Sing is pressed (the plugin has no tunes: the host plays)
         ...(inPlugin
           ? []
@@ -275,7 +310,7 @@ export function SingRight() {
       <Screen watch className="s-roll" title="Pitch">
         <PianoRoll />
       </Screen>
-      <Screen className="s-lyrics" title="Lyrics" tools={inPlugin ? undefined : <LyricsLang />}>
+      <Screen className="s-lyrics" title="Lyrics" tools={<LyricsLang />}>
         <Lyrics />
       </Screen>
       <Screen watch className="s-spec" title="Spectrum" sub={ring ? "Ring on" : ""}>

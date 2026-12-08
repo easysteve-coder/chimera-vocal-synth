@@ -12,13 +12,13 @@ use chimera::control::beat_player::BeatPlayer;
 use chimera::control::score::Label;
 use chimera::engine::{Engine, default_f0};
 use chimera::phonetics::beatbox::{BeatStep, beat_ready};
-use chimera::phonetics::syllables::lyrics_to_syllables;
+use chimera::phonetics::syllables::Lang;
 use chimera::voice::human_voice::{SourcePatch, TELE_LABELS};
 use nih_plug::params::internals::ParamPtr;
 use nih_plug::prelude::{GuiContext, Params};
 use serde::Deserialize;
 
-use crate::core::{MIN_SAMPLE_RATE, Mode, Shared, UiNote};
+use crate::core::{MIN_SAMPLE_RATE, Mode, Shared, UiNote, read_lyrics};
 use crate::speech::{plan_lines, plan_pad};
 use crate::{ChimeraParams, g2p};
 
@@ -140,6 +140,8 @@ struct Envelope {
 enum Command {
     Note { midi: u8, on: bool, velocity: Option<f64> },
     Lyrics { text: String },
+    /// the language Latin-script lyrics and spoken words are read in
+    Lang { lang: Lang },
     Cursor { index: usize },
     Body { body: BodyMix },
     Mode { mode: Mode },
@@ -357,13 +359,25 @@ impl Bridge {
         match cmd {
             Command::Note { midi, on, velocity } => shared.ui_note(UiNote { midi: midi.min(127), velocity: velocity.unwrap_or(96.0), on }),
             Command::Lyrics { text } => {
-                let syllables = lyrics_to_syllables(&text, g2p());
-                {
+                let lang = {
                     let mut s = settings();
-                    s.lyrics = text;
+                    s.lyrics = text.clone();
                     s.start_syllable = 0;
-                }
-                shared.send_lyrics(syllables);
+                    s.lang
+                };
+                shared.send_lyrics(read_lyrics(&text, lang));
+            }
+            Command::Lang { lang } => {
+                // the lyrics and the spoken lines are read again, from their starts
+                let (lyrics, speech, body) = {
+                    let mut s = settings();
+                    s.lang = lang;
+                    s.start_syllable = 0;
+                    s.speech.start_line = 0;
+                    (s.lyrics.clone(), s.speech.clone(), s.body)
+                };
+                shared.send_lyrics(read_lyrics(&lyrics, lang));
+                shared.send_speech(plan_lines(&speech, lang, body, g2p()), true);
             }
             Command::Cursor { index } => {
                 if !shared.playing.load(Ordering::Relaxed) {
@@ -383,8 +397,11 @@ impl Bridge {
                     shared.send_voice(Engine::prepare_voice(fs, body), body);
                 }
                 // what a line says depends on the airway saying it
-                let speech = settings().speech.clone();
-                shared.send_speech(plan_lines(&speech, body, g2p()), false);
+                let (speech, lang) = {
+                    let s = settings();
+                    (s.speech.clone(), s.lang)
+                };
+                shared.send_speech(plan_lines(&speech, lang, body, g2p()), false);
             }
             Command::Mode { mode } => {
                 let mut s = settings();
@@ -434,7 +451,7 @@ impl Bridge {
             Command::Speech { text, ipa, rate } => {
                 // new words start from the first line; a new rate carries on where it was
                 let reset = text.is_some() || ipa.is_some();
-                let (speech, body) = {
+                let (speech, body, lang) = {
                     let mut s = settings();
                     if let Some(t) = text {
                         s.speech.text = t;
@@ -448,9 +465,9 @@ impl Bridge {
                     if reset {
                         s.speech.start_line = 0;
                     }
-                    (s.speech.clone(), s.body)
+                    (s.speech.clone(), s.body, s.lang)
                 };
-                shared.send_speech(plan_lines(&speech, body, g2p()), reset);
+                shared.send_speech(plan_lines(&speech, lang, body, g2p()), reset);
             }
             Command::SpeechCursor { index } => {
                 if !shared.playing.load(Ordering::Relaxed) {

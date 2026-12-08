@@ -10,11 +10,29 @@ AU on macOS, under the repo's MIT licence. Windows and Linux came after (see "Sy
 
 - **Modes:** Sing, Play, Speak and Beatbox. Bestiary stays out for now: it needs its own MIDI mapping
   and persisted state.
-- **No tunes, Record video, language chooser or Web MIDI.** The host plays the notes. Latin script is
-  read as English; other scripts go to their own front ends, as on the website.
+- **No tunes, Record video or Web MIDI.** The host plays the notes. Latin script is read in the
+  language chosen next to the lyrics or in Speak (EN/TR/FI/DE, saved with the project as `lang`;
+  English unless chosen); other scripts go to their own front ends, as on the website.
 - **The sound lives in Rust.** A plugin's window is usually closed while it plays, so nothing the
   sound depends on may live in the page: lyrics, cursor, body, posture, and every note decision.
   The page is a view that sends commands.
+
+## Sleeping when idle
+
+The airway simulation costs as much when the voice is silent as when it sings (21 % of the block time
+on an M1 Pro, 43 % on an Intel i5-6600, at 48 kHz). A host that renders its instruments on one thread
+adds that up: two idle-or-singing instances crackled on the i5. So the plugin turns on the engine's
+sleep (`Engine::set_sleep`): with nothing scheduled or held, no beat, no creature, and no target gliding,
+and the output under −100 dBFS for 0.5 s, the engine outputs silence; its clock and the
+voice's control step run on (the pitch display keeps scrolling). Anything new wakes it on the sample it arrives (the host
+splits its blocks at events): a note, a line, a beat or the host's transport to follow. A changed
+posture, pitch, bend or body keeps it awake for 0.8 s, and it doesn't fall asleep before the pitch
+has glided to within 5 cents of its target (the 600 ms glide takes seconds), so a pitch set in a
+pause is reached by the next note. Falling asleep is decided on the 128-sample grid of the
+engine's own sample count, so the output still doesn't depend on the host's block size
+(`tests/sleep.rs`; following the host's beat is tested with 64- and 128-sample blocks). Idle, an instance now
+costs 0.5–1 %; singing costs what it did. A DAW's offline bounce sleeps as real time does; the CLI
+and the website don't sleep.
 
 ## Formats and licence
 
@@ -178,7 +196,8 @@ change the sound either, so whether the window is open makes no difference; a te
 
 Each note sings the next syllable, so the cursor has to line up with the song:
 
-- Transport start, or a backward jump of the play position (a loop, a seek), puts the cursor back
+- Transport start, or a backward jump of the play position (a loop, a seek; by samples where the
+  host gives them, never across a tempo change), puts the cursor back
   on the *start syllable*. It is 0 unless the user picked another in the UI while stopped. The
   position is read in beats where the host gives them, because a tempo change makes a position
   computed in samples jump.
@@ -390,7 +409,41 @@ This makes the hard cases simple:
   nothing to cancel: hits in flight belong to the time before the jump.
 - Each step's time comes from the host's position in that block, so a tempo change needs no anchor.
 
-**Changing mode.** The latency is 0 in every other mode, because live playing can't take it. A new mode
+**Sing keeps time the same way.** A sung syllable's consonants come before its vowel, and the vowel is
+what a listener hears as the note, so starting a syllable when its note arrives puts "ah" on the beat
+and "stra" about 170 ms behind it. In Sing mode the plugin reports `SING_LATENCY` = 200 ms. While the
+host is playing, each note event is held for that long, and a note-on is moved earlier by the time its
+syllable needs before the vowel (`Singer::vowel_lead`, never more than the latency), so every vowel
+lands on its note once the host compensates, as far as the time since the note before allows (see
+below). Measured with a steady transport: vowel onsets within ±10 ms of the note for "ah", "la" and
+"stra", against a 165 ms spread without it.
+
+- The queue belongs to the audio thread alone, is allocated up front (`MAX_AHEAD` entries), and its
+  timing counts samples, so blocks of any size give the same output.
+- It stays in the order heard. A note-on moved earlier takes what was heard just before it along (the
+  last note's end, a channel bend for the new note), but never past the note before it: that one keeps
+  the time it was played for, up to `KEEP_BEFORE_ONSET` = 60 ms, and an onset too long for the gap
+  gets only the lead there is room for. An expression message sent just before a note can so reach
+  the note before it a little early.
+- An all-notes-off ends what was heard before it; notes heard after it still play.
+- Each note sings the syllable it was planned with when it was heard, and a legato onset is planned
+  with the coda of the syllable held before it. A syllable picked meanwhile takes effect from the
+  next note heard. **Known limits:** new lyrics arriving while a note waits (at most 200 ms) are
+  sung by it with the old onset's timing; a syllable picked after a jump back with Restart is
+  overruled by Restart for a note heard once the jump has played.
+- A loop or a seek (a jump in the host's sample position, or in its beats; neither counts across a
+  tempo change, since nih-plug makes one up from the other at the current tempo) is queued too. What
+  was heard before it plays out, since the host shows it before the jump; then the host's notes from
+  before it are released (with their codas), whether or not it sends their note-offs. It is no
+  barrier: the first note after it gets its onset ahead like any other and cuts the old note short.
+  Restart (lyrics from the start syllable) applies on a jump back, there. **Known limit:** a note
+  heard just before the jump whose onset hasn't reached its vowel by then is released in its onset.
+- Out of room: everything waiting plays at once, in order, before the event that found it full is
+  queued. Timing is lost rather than a note-off. Stopping the transport or changing mode drops it all.
+- With the transport stopped, notes play at once. The latency the host is told stays 200 ms in Sing,
+  so a host compensating it while you play live along a running transport delays what you play.
+
+**Changing mode.** The latency is 0 in Play and Speak, because live playing can't take it. A new mode
 and its timing take effect on the audio thread at once, through `Pending`, and don't depend on
 `initialize` running again. What the host then does depends on the format, because nih-plug calls
 `request_restart` while processing and `latency.changed` otherwise:
@@ -398,9 +451,13 @@ and its timing take effect on the audio thread at once, through `Pending`, and d
 - **CLAP:** the host restarts the plugin, so there's a short gap and `initialize` rebuilds `Core`.
 - **VST3:** clap-wrapper turns it into `restartComponent(kLatencyChanged)`, and the host reads the new
   latency. It may or may not reactivate.
-- **AU (known limit):** clap-wrapper ignores `request_restart`, so while processing the host isn't told.
-  Compensation stays as it was, and hits are 180 ms off in one direction or the other until the host
-  next activates the plugin (reloading the project does it). That is a lasting timing error, not a gap,
+- **AU (known limit):** clap-wrapper ignores `request_restart`, so while processing the host isn't
+  told. The value itself is current: `GetLatency` asks the plugin each time, and nih-plug updates it
+  at once. A host that polls `kAudioUnitProperty_Latency` (FIRSTofFIFTH does, four times a second)
+  follows the switch; one that waits for the property-change notice (Logic) keeps its compensation,
+  and everything is off by the difference (200 ms Sing, 180 ms Beatbox, 0 otherwise: up to 200 ms,
+  20 ms between Sing and Beatbox), in one direction or the other, until it next
+  activates the plugin (reloading the project does it). That is a lasting timing error, not a gap,
   and fixing it means patching clap-wrapper.
 - A host with no delay compensation hears everything in Beatbox 180 ms late.
 
@@ -571,8 +628,7 @@ if a dependency has no licence, or only a GPL one.
   is cheap to write, but a sleeping voice freezes glottal phase, vibrato and noise, so the decision
   must not depend on the window being open or on wall-clock time, and the display needs a clock that
   keeps moving. FL Studio's Smart Disable covers much of this meanwhile.
-- **Lookahead in Sing.** A vowel should land on the beat with its consonants ahead of it. Beatbox's
-  reported latency shows how; live playing wouldn't want it, so in Sing it would be a toggle.
+- **A switch for Sing's latency,** for recording live over a running transport without the 200 ms.
 - The editor inside the DAW's window on Linux (see "Linux").
 - Bestiary.
 - Sustain pedal, mod wheel and other controllers.

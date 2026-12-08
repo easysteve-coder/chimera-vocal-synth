@@ -4,8 +4,8 @@ use chimera::engine::Engine;
 use chimera::control::beat_player::BeatPlayer;
 use chimera::phonetics::Syllable;
 use chimera::phonetics::beatbox::{BEAT_SOUNDS, BeatStep, parse_beat};
-use chimera::phonetics::syllables::lyrics_to_syllables;
-use chimera_plugin::core::{BEAT_LATENCY, BeatSettings, Core, DEFAULT_LYRICS, Event, Mode, NOT_SPEAKING, Prepared, SAYING_PAD, Settings, Shared, Transport, UiNote, VoiceParams, drum_pad};
+use chimera::phonetics::syllables::{Lang, lyrics_to_syllables};
+use chimera_plugin::core::{BEAT_LATENCY, SING_LATENCY, BeatSettings, Core, DEFAULT_LYRICS, Event, Mode, NOT_SPEAKING, Prepared, SAYING_PAD, Settings, Shared, Transport, UiNote, VoiceParams, drum_pad};
 use chimera_plugin::{ChimeraParams, g2p};
 use chimera_plugin::speech::{SpeechSettings, plan_lines, plan_pad};
 use std::sync::atomic::Ordering;
@@ -13,7 +13,7 @@ use std::sync::atomic::Ordering;
 const FS: f64 = 44100.0;
 
 fn params() -> VoiceParams {
-    VoiceParams { vibrato: 35.0, vibrato_rate: 6.0, breath: 8.0, pressed: 0.5, bright: 0.25, breathy: 0.15, rough: 0.1, fry: 0.0, glide: 0.06, ring: 0.0, restart: true, mpe: true }
+    VoiceParams { vibrato: 35.0, vibrato_rate: 6.0, breath: 8.0, pressed: 0.5, bright: 0.25, breathy: 0.15, rough: 0.1, fry: 0.0, whisper: 0.0, falsetto: 0.0, belt: 0.0, scream: 0.0, chaos: 0.0, growl: 0.0, glide: 0.06, ring: 0.0, restart: true, mpe: true, live: false }
 }
 
 fn syllables(text: &str) -> Vec<Syllable> {
@@ -261,13 +261,19 @@ fn the_transport_restarts_the_lyrics_and_stops_the_notes() {
     let shared = Shared::default();
     let mut c = core(&shared);
     let mut block = vec![0.0f32; 256];
+    // each step renders past Sing's latency, so what the host sent has been played
+    let blocks = (SING_LATENCY * FS) as usize / 256 + 1;
     let mut step = |c: &mut Core, playing: bool, position: f64, ev: Option<Event>| {
-        c.begin_block(&params(), Transport { playing, position: Some(position), ..Default::default() }, &shared);
-        if let Some(e) = ev {
-            c.event(e);
+        for i in 0..blocks {
+            c.begin_block(&params(), Transport { playing, position: Some(position), ..Default::default() }, &shared);
+            if i == 0
+                && let Some(e) = ev
+            {
+                c.event(e);
+            }
+            c.render(&mut block);
+            c.end_block(256, &shared);
         }
-        c.render(&mut block);
-        c.end_block(256, &shared);
     };
     step(&mut c, true, 0.0, Some(on(60)));
     step(&mut c, true, 0.1, Some(off(60)));
@@ -305,8 +311,11 @@ fn live_playing_can_keep_its_place_through_the_transport() {
     c.event(on(60));
     c.event(off(60));
     c.render(&mut block);
-    c.begin_block(&no_restart, Transport { playing: true, position: Some(0.0), ..Default::default() }, &shared);
-    c.render(&mut block);
+    // past Sing's latency: the note has been played
+    for _ in 0..(SING_LATENCY * FS) as usize / 256 + 1 {
+        c.begin_block(&no_restart, Transport { playing: true, position: Some(0.0), ..Default::default() }, &shared);
+        c.render(&mut block);
+    }
     assert_eq!(c.singer().cursor(), 1);
     c.begin_block(&no_restart, Transport { playing: false, position: Some(0.0), ..Default::default() }, &shared);
     c.begin_block(&no_restart, Transport { playing: true, position: Some(0.0), ..Default::default() }, &shared);
@@ -760,21 +769,21 @@ fn new_plans_keep_the_place_unless_the_words_changed() {
     let before = shared.spoken_generation.load(Ordering::Relaxed);
     assert_eq!(before, shared.speech.lock().unwrap().lines_generation, "what's said is from these plans");
     // a new rate, or a new body: the same words
-    shared.send_speech(plan_lines(&SpeechSettings { rate: 1.5, ..speech("One.\nTwo.\nThree.") }, BodyMix::MALE, g2p()), false);
+    shared.send_speech(plan_lines(&SpeechSettings { rate: 1.5, ..speech("One.\nTwo.\nThree.") }, Lang::En, BodyMix::MALE, g2p()), false);
     run(&mut c, &shared, &[], 256, |_| 256);
     assert_eq!(c.speech_cursor(), 2);
     assert_ne!(shared.speech.lock().unwrap().lines_generation, before);
     assert_eq!(shared.spoken_generation.load(Ordering::Relaxed), before, "and what's sounding is still the old plan: the page must not draw the new one over it");
     // fewer lines: the place is kept in range
-    shared.send_speech(plan_lines(&speech("One.\nTwo."), BodyMix::MALE, g2p()), false);
+    shared.send_speech(plan_lines(&speech("One.\nTwo."), Lang::En, BodyMix::MALE, g2p()), false);
     run(&mut c, &shared, &[], 256, |_| 256);
     assert_eq!(c.speech_cursor(), 1);
     // new words
-    shared.send_speech(plan_lines(&speech("Other words.\nAnd more."), BodyMix::MALE, g2p()), true);
+    shared.send_speech(plan_lines(&speech("Other words.\nAnd more."), Lang::En, BodyMix::MALE, g2p()), true);
     run(&mut c, &shared, &[], 256, |_| 256);
     assert_eq!(c.speech_cursor(), 0);
     // no words at all: a note does nothing
-    shared.send_speech(plan_lines(&speech("  \n "), BodyMix::MALE, g2p()), true);
+    shared.send_speech(plan_lines(&speech("  \n "), Lang::En, BodyMix::MALE, g2p()), true);
     run(&mut c, &shared, &[], 256, |_| 256);
     let serial = shared.spoken_serial.load(Ordering::Relaxed);
     run(&mut c, &shared, &[(0, on(60))], 256, |_| 256);
@@ -904,7 +913,7 @@ struct Host {
 
 impl Host {
     fn block(&mut self, c: &mut Core, shared: &Shared, out: &mut [f32], events: &[Event]) {
-        c.begin_block(&params(), Transport { playing: true, position: Some(self.beats), beats: Some(self.beats), tempo: Some(self.bpm), samples: out.len() }, shared);
+        c.begin_block(&params(), Transport { playing: true, position: Some(self.beats), beats: Some(self.beats), tempo: Some(self.bpm), samples: out.len(), ..Default::default() }, shared);
         for e in events {
             c.event(*e);
         }
@@ -950,11 +959,11 @@ fn every_sound_fits_in_the_reported_latency() {
 }
 
 #[test]
-fn only_beatbox_has_latency() {
+fn beatbox_and_sing_have_latency() {
     let shared = Shared::default();
     let mut c = beatboxing("B . . .", &shared);
     assert_eq!(c.latency_samples(), (BEAT_LATENCY * FS).round() as u32);
-    for (mode, expect) in [(Mode::Sing, 0), (Mode::Beatbox, (BEAT_LATENCY * FS).round() as u32), (Mode::Speak, 0), (Mode::Play, 0)] {
+    for (mode, expect) in [(Mode::Sing, (SING_LATENCY * FS).round() as u32), (Mode::Beatbox, (BEAT_LATENCY * FS).round() as u32), (Mode::Speak, 0), (Mode::Play, 0)] {
         shared.edit(|p| p.mode = Some(mode));
         run(&mut c, &shared, &[], 256, |_| 256);
         assert_eq!(c.latency_samples(), expect, "{mode:?}");
@@ -1047,7 +1056,7 @@ fn the_button_runs_the_beat_while_the_host_is_stopped_and_the_host_takes_over() 
     assert!(!shared.beat_running.load(Ordering::Relaxed), "not following");
     // a host that gives no position or tempo can't be followed
     shared.edit(|p| p.follow_host = Some(true));
-    c.begin_block(&params(), Transport { playing: true, position: Some(0.0), beats: None, tempo: None, samples: 256 }, &shared);
+    c.begin_block(&params(), Transport { playing: true, position: Some(0.0), beats: None, tempo: None, samples: 256, ..Default::default() }, &shared);
     c.render(&mut [0.0; 256]);
     c.end_block(256, &shared);
     assert!(!shared.beat_following.load(Ordering::Relaxed));
@@ -1333,7 +1342,7 @@ fn the_default_beat_stays_below_full_scale() {
         let mut out = vec![0.0f32; 48000 * 6];
         let mut beats = 0.0;
         for block in out.chunks_mut(512) {
-            c.begin_block(&p, Transport { playing: true, position: Some(beats), beats: Some(beats), tempo: Some(96.0), samples: block.len() }, &shared);
+            c.begin_block(&p, Transport { playing: true, position: Some(beats), beats: Some(beats), tempo: Some(96.0), samples: block.len(), ..Default::default() }, &shared);
             c.render(block);
             c.end_block(block.len(), &shared);
             beats += block.len() as f64 / 48000.0 * 96.0 / 60.0;
@@ -1372,4 +1381,474 @@ fn clipboard_shortcuts_reach_the_editor() {
         bridge.command(&format!(r#"{{"rev":{rev},"type":"edit","action":"{action}"}}"#));
     }
     assert_eq!(*seen.lock().unwrap(), [EditAction::Cut, EditAction::Copy, EditAction::Paste, EditAction::SelectAll]);
+}
+
+#[test]
+fn the_language_is_saved_and_reads_lyrics_and_speech() {
+    use chimera_plugin::core::read_lyrics;
+    // a project from before the setting reads English; the setting is saved with the project
+    let old: Settings = serde_json::from_str(r#"{"version":1,"lyrics":"Sonne"}"#).unwrap();
+    assert_eq!(old.lang, Lang::En);
+    let de = Settings { lang: Lang::De, lyrics: "Sonne".into(), ..Default::default() };
+    let json = serde_json::to_string(&de).unwrap();
+    assert!(json.contains(r#""lang":"de""#), "{json}");
+    assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), de);
+    // German lyrics split as German spelling does
+    let texts: Vec<String> = read_lyrics("Sonne Mutter", Lang::De).into_iter().map(|s| s.text).collect();
+    assert_eq!(texts, ["Son", "ne", "Mut", "ter"]);
+    // and a spoken line is read as German
+    let lines = plan_lines(&SpeechSettings { text: "Ich liebe dich.".into(), ..Default::default() }, Lang::De, BodyMix::MALE, g2p());
+    let said: String = lines[0].phrases[0].segments.iter().map(|s| s.ipa.as_str()).collect();
+    assert_eq!(said, "ʔɪ̈çlibɛdɪ̈ç");
+}
+
+#[test]
+fn an_idle_instance_sleeps_and_sings_the_next_note_at_once() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    let fs = FS as usize;
+    // a second and a half with nothing to sing: silence, and the voice asleep after half a second
+    let idle = run(&mut c, &shared, &[], fs * 3 / 2, |_| 128);
+    assert!(idle.iter().all(|x| x.abs() < 1e-5));
+    // a note: it sounds within its first 100 ms as a fresh instance's does
+    let sung = run(&mut c, &shared, &[(0, on(60))], fs / 2, |_| 128);
+    let fresh_shared = Shared::default();
+    let mut fresh = core(&fresh_shared);
+    let first = run(&mut fresh, &fresh_shared, &[(0, on(60))], fs / 2, |_| 128);
+    let rms = |x: &[f32]| (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+    let (a, b) = (rms(&sung), rms(&first));
+    assert!(a > 1e-3 && (a - b).abs() <= 0.1 * b, "{a} vs {b}");
+    let onset = |x: &[f32]| x.iter().position(|v| v.abs() > 1e-3).unwrap_or(usize::MAX);
+    assert!(onset(&sung).abs_diff(onset(&first)) < fs / 100, "{} vs {}", onset(&sung), onset(&first));
+}
+
+/// A beatboxer asleep before the host starts: the first hit lands the same whatever the host's blocks.
+#[test]
+fn a_sleeping_beatboxer_follows_the_host_the_same_with_64_and_128_sample_blocks() {
+    let render_with = |block: usize| {
+        let shared = Shared::default();
+        let mut c = beatboxing("B . . .", &shared);
+        // stopped, long enough to sleep, ending off the 128-sample grid
+        run(&mut c, &shared, &[], 72_065, |_| 512);
+        assert!(c.engine().asleep(), "asleep before the host starts");
+        let mut host = Host { beats: -0.003, bpm: 120.0 };
+        let mut out = vec![0.0f32; (1.5 * FS) as usize];
+        for chunk in out.chunks_mut(block) {
+            host.block(&mut c, &shared, chunk, &[]);
+        }
+        out
+    };
+    let (a, b) = (render_with(64), render_with(128));
+    let first = |x: &[f32]| x.iter().position(|v| v.abs() > 0.01);
+    assert_eq!(first(&a), first(&b));
+    assert!(first(&a).is_some(), "it kicks");
+}
+
+/// A language tag holds across lines in Speak, wherever on its line it stands.
+#[test]
+fn a_language_tag_carries_to_the_next_spoken_line() {
+    for text in ["Hello. {de}\nIch liebe dich.", "Hello.\n{de}\nIch liebe dich.", "Hello.\n{de}Ich liebe dich."] {
+        let lines = plan_lines(&SpeechSettings { text: text.to_string(), ..Default::default() }, Lang::En, BodyMix::MALE, g2p());
+        let last = lines.last().unwrap();
+        assert!(!last.text.contains('{'), "{:?}", last.text);
+        let ipa: String = last.phrases.iter().flat_map(|p| p.segments.iter().map(|s| s.ipa.as_str())).collect();
+        assert_eq!(ipa.chars().filter(|c| *c == 'ç').count(), 2, "{text:?}: {ipa}");
+    }
+}
+
+/// A tag at a line's end changes nothing in that line: not its sounds, not their timing.
+#[test]
+fn a_language_tag_at_a_line_end_leaves_the_line_alone() {
+    let first = |text: &str| {
+        let lines = plan_lines(&SpeechSettings { text: text.to_string(), ..Default::default() }, Lang::De, BodyMix::MALE, g2p());
+        assert_eq!(lines.len(), 2);
+        let d: Vec<(String, f64, f64)> = lines[0].plan.segments.iter().map(|s| (s.ipa.clone(), s.t0, s.t1)).collect();
+        d
+    };
+    assert_eq!(first("Kapitel. {en}\nHello."), first("Kapitel.\n{en}\nHello."));
+}
+
+/// Run `samples` with the host playing (its position in samples, no jumps), events on their samples.
+fn run_playing(c: &mut Core, shared: &Shared, events: &[(usize, Event)], samples: usize, block: usize) -> Vec<f32> {
+    run_playing_with(c, shared, &params(), events, samples, block)
+}
+
+fn run_playing_with(c: &mut Core, shared: &Shared, p: &VoiceParams, events: &[(usize, Event)], samples: usize, block: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; samples];
+    let (mut pos, mut next) = (0, 0);
+    while pos < samples {
+        let n = block.min(samples - pos);
+        c.begin_block(p, Transport { playing: true, position: Some(pos as f64), samples: n, ..Default::default() }, shared);
+        let mut at = pos;
+        while next < events.len() && events[next].0 < pos + n {
+            let t = events[next].0;
+            if t > at {
+                c.render(&mut out[at..t]);
+                at = t;
+            }
+            c.event(events[next].1);
+            next += 1;
+        }
+        c.render(&mut out[at..pos + n]);
+        c.end_block(n, shared);
+        pos += n;
+    }
+    out
+}
+
+/// Where the voice first gets loud in `x[from..to]` (s): 10 ms RMS over half the window's highest.
+fn loud_from(x: &[f32], from: f64, to: f64) -> f64 {
+    let (a, b, w) = ((from * FS) as usize, (to * FS) as usize, (0.01 * FS) as usize);
+    let rms = |i: usize| (x[i..i + w].iter().map(|v| (v * v) as f64).sum::<f64>() / w as f64).sqrt();
+    let top = (a..b - w).step_by(w / 4).map(rms).fold(0.0, f64::max);
+    (a..b - w).step_by(w / 4).find(|&i| rms(i) > 0.5 * top).map_or(to, |i| i as f64 / FS)
+}
+
+/// While the host plays, each note's vowel lands on the note (after the reported latency), however
+/// many consonants come before it: they are sung ahead of it.
+#[test]
+fn sung_vowels_land_on_their_notes_while_the_host_plays() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    shared.send_lyrics(syllables("ah stra ah"));
+    let s = |t: f64| (t * FS) as usize;
+    let notes = [0.3, 1.3, 2.3];
+    let events: Vec<(usize, Event)> = notes.iter().flat_map(|&t| [(s(t), on(57)), (s(t + 0.6), off(57))]).collect();
+    let out = run_playing(&mut c, &shared, &events, s(3.2), 256);
+    let lat = c.latency_samples() as f64 / FS;
+    let at: Vec<f64> = notes.iter().map(|&t| loud_from(&out, t, t + 0.75) - (t + lat)).collect();
+    eprintln!("vowels after their notes (+ latency): {at:?}");
+    for (i, d) in at.iter().enumerate() {
+        assert!(d.abs() < 0.04, "note {i}: vowel {d:+.3} s off the note: {at:?}");
+    }
+    assert!((at[1] - at[0]).abs() < 0.03, "'stra' as on time as 'ah': {at:?}");
+}
+
+/// A key played again: its note-off before the new note-on ends the old note, not the new one.
+#[test]
+fn a_key_played_again_while_the_host_plays_sounds_again() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    shared.send_lyrics(syllables("ah stra"));
+    let s = |t: f64| (t * FS) as usize;
+    run_playing(&mut c, &shared, &[(s(0.1), on(60)), (s(0.5), off(60)), (s(0.5), on(60))], s(1.2), 256);
+    assert_eq!(c.singer().sounding_note(), Some(60));
+    assert_eq!(c.singer().cursor(), 0, "both syllables sung");
+}
+
+/// Sing ahead plays each event at the same sample, whatever the host's block size.
+#[test]
+fn singing_ahead_does_not_depend_on_the_hosts_block_size() {
+    let shared = Shared::default();
+    let s = |t: f64| (t * FS) as usize;
+    let events = [(s(0.1), on(57)), (s(0.45), off(57)), (s(0.5), on(60)), (s(0.6), on(64)), (s(0.9), off(60)), (s(1.1), off(64))];
+    let a = run_playing(&mut core(&shared), &shared, &events, s(1.6), 64);
+    let b = run_playing(&mut core(&shared), &shared, &events, s(1.6), 129);
+    assert!(a == b, "64 and 129 sample blocks differ");
+    assert!(peak(&a) > 0.01);
+}
+
+/// Like [`run_playing`], with the host's transport for each block start from `at`, and after each
+/// block the note sounding and the syllable sung.
+fn trace_playing(c: &mut Core, shared: &Shared, events: &[(usize, Event)], samples: usize, block: usize, at: impl Fn(usize) -> Transport) -> Vec<(usize, Option<u8>, Option<usize>)> {
+    let mut out = vec![0.0f32; block];
+    let mut trace = Vec::new();
+    let (mut pos, mut next) = (0, 0);
+    while pos < samples {
+        let n = block.min(samples - pos);
+        c.begin_block(&params(), Transport { samples: n, ..at(pos) }, shared);
+        let mut done = 0;
+        while next < events.len() && events[next].0 < pos + n {
+            let t = events[next].0 - pos;
+            if t > done {
+                c.render(&mut out[done..t]);
+                done = t;
+            }
+            c.event(events[next].1);
+            next += 1;
+        }
+        c.render(&mut out[done..n]);
+        c.end_block(n, shared);
+        pos += n;
+        trace.push((pos, c.singer().sounding_note(), c.singer().sung()));
+    }
+    trace
+}
+
+/// The host's transport playing on from 0, in samples (and so steady, whatever the tempo).
+fn steady(pos: usize) -> Transport {
+    Transport { playing: true, position: Some(pos as f64), samples_at: Some(pos as i64), ..Default::default() }
+}
+
+/// The distinct (note, syllable) states a trace went through, in order.
+fn states(trace: &[(usize, Option<u8>, Option<usize>)]) -> Vec<(Option<u8>, Option<usize>)> {
+    let mut v: Vec<(Option<u8>, Option<usize>)> = Vec::new();
+    for &(_, n, s) in trace {
+        if v.last() != Some(&(n, s)) {
+            v.push((n, s));
+        }
+    }
+    v
+}
+
+/// Notes closer together than a syllable's onset: each still sings in the order heard, with its own
+/// syllable, and an old note's end never comes after the next one's start.
+#[test]
+fn quick_notes_ahead_keep_their_order_and_syllables() {
+    let s = |t: f64| (t * FS) as usize;
+    for second in [62u8, 60] {
+        let shared = Shared::default();
+        let mut c = core(&shared);
+        shared.send_lyrics(syllables("ah stra"));
+        let events = [(s(0.1), on(60)), (s(0.15), off(60)), (s(0.15), on(second))];
+        let trace = trace_playing(&mut c, &shared, &events, s(0.8), 32, steady);
+        let seen: Vec<_> = states(&trace).into_iter().filter(|st| st.0.is_some()).collect();
+        assert_eq!(seen, vec![(Some(60), Some(0)), (Some(second), Some(1))], "second note {second}");
+        assert_eq!(c.singer().cursor(), 0, "both syllables sung");
+    }
+}
+
+/// An all-notes-off ends what was heard before it, not a note heard after it.
+#[test]
+fn all_off_ahead_spares_later_notes() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    shared.send_lyrics(syllables("ah"));
+    let s = |t: f64| (t * FS) as usize;
+    let events = [(s(0.1), on(60)), (s(0.2), Event::AllOff), (s(0.25), on(67))];
+    let trace = trace_playing(&mut c, &shared, &events, s(0.8), 64, steady);
+    let seen = states(&trace);
+    assert!(seen.contains(&(Some(60), Some(0))), "{seen:?}");
+    assert_eq!(c.singer().sounding_note(), Some(67), "{seen:?}");
+}
+
+/// A loop or seek while notes are held ahead: what was heard before the jump plays out (the host
+/// shows it before the jump), then the host's notes from before it end, sent their ends or not.
+#[test]
+fn a_jump_ahead_plays_out_the_old_notes_then_ends_them() {
+    let s = |t: f64| (t * FS) as usize;
+    let jump = s(0.3);
+    let back = move |pos: usize| if pos < jump { steady(pos) } else { steady(pos - jump) };
+    let forward = move |pos: usize| if pos < jump { steady(pos) } else { steady(pos + s(4.0)) };
+    for (name, at) in [("loop", &back as &dyn Fn(usize) -> Transport), ("seek", &forward)] {
+        let shared = Shared::default();
+        let mut c = core(&shared);
+        shared.send_lyrics(syllables("ah la"));
+        let events = [(s(0.1), on(60)), (s(0.25), on(62))];
+        let trace = trace_playing(&mut c, &shared, &events, s(1.0), 64, |p| at(p));
+        let seen = states(&trace);
+        assert!(seen.iter().any(|st| st.0 == Some(62)), "{name}: the note heard just before the jump plays: {seen:?}");
+        let latency = c.latency_samples() as usize;
+        let after: Vec<_> = trace.iter().filter(|t| t.0 > jump + latency + 64).map(|t| t.1).collect();
+        assert!(after.iter().all(|n| n.is_none()), "{name}: nothing from before the jump sounds after it: {seen:?}");
+    }
+}
+
+/// A tempo change in a host that gives only beats isn't a jump.
+#[test]
+fn a_tempo_change_is_not_a_jump() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    shared.send_lyrics(syllables("ah"));
+    let s = |t: f64| (t * FS) as usize;
+    let change = s(0.3);
+    // beats made up from seconds at the current tempo: 120 then 90 BPM, the position drops
+    let at = move |pos: usize| {
+        let bpm = if pos < change { 120.0 } else { 90.0 };
+        let beats = pos as f64 / FS * bpm / 60.0;
+        Transport { playing: true, position: Some(beats), beats: Some(beats), tempo: Some(bpm), ..Default::default() }
+    };
+    let trace = trace_playing(&mut c, &shared, &[(s(0.1), on(60))], s(1.0), 64, at);
+    assert_eq!(trace.last().unwrap().1, Some(60), "{:?}", states(&trace));
+}
+
+/// Out of room ahead: everything heard plays at once, in order, so a note-off never overtakes its note.
+#[test]
+fn a_full_queue_ahead_keeps_the_order() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    shared.send_lyrics(syllables("ah"));
+    let s = |t: f64| (t * FS) as usize;
+    let mut events = vec![(s(0.1), on(60))];
+    events.extend((0..600).map(|i| (s(0.1), bend(0, 0.5 + (i % 2) as f32 * 0.01))));
+    events.push((s(0.2), off(60)));
+    let trace = trace_playing(&mut c, &shared, &events, s(1.0), 64, steady);
+    assert_eq!(trace.last().unwrap().1, None, "{:?}", states(&trace));
+}
+
+/// nih-plug's samples made up from beats at the current tempo jump at a tempo change: not a seek.
+#[test]
+fn a_tempo_change_in_samples_made_up_from_beats_is_not_a_jump() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    shared.send_lyrics(syllables("ah"));
+    let s = |t: f64| (t * FS) as usize;
+    let change = s(0.3);
+    let at = move |pos: usize| {
+        let beats = if pos < change { pos as f64 / FS * 2.0 } else { change as f64 / FS * 2.0 + (pos - change) as f64 / FS * 1.5 };
+        let bpm = if pos < change { 120.0 } else { 90.0 };
+        let samples = (beats * 60.0 / bpm * FS).round() as i64;
+        Transport { playing: true, position: Some(beats), samples_at: Some(samples), beats: Some(beats), tempo: Some(bpm), ..Default::default() }
+    };
+    let trace = trace_playing(&mut c, &shared, &[(s(0.1), on(60))], s(1.0), 64, at);
+    assert_eq!(trace.last().unwrap().1, Some(60), "{:?}", states(&trace));
+}
+
+/// The first note after a loop or seek gets its whole onset ahead, as anywhere else: after silence,
+/// and after a note held up to the jump (which its onset then cuts short).
+#[test]
+fn the_first_note_after_a_jump_keeps_its_onset_ahead() {
+    let s = |t: f64| (t * FS) as usize;
+    let jump = s(0.4) / 64 * 64; // a block start: the host's jump comes before the block's events
+    let lat = SING_LATENCY;
+    let j = jump as f64 / FS;
+    let loud = |events: &[(usize, Event)], looped: bool| {
+        let shared = Shared::default();
+        let mut c = core(&shared);
+        shared.send_lyrics(syllables("ah stra"));
+        // the first syllable sung before, so "stra" comes next either way
+        let at = move |pos: usize| if looped && pos >= jump { steady(pos - jump + s(8.0)) } else { steady(pos) };
+        let mut out = vec![0.0f32; s(1.2) / 64 * 64];
+        let mut next = 0;
+        for pos in (0..out.len()).step_by(64) {
+            c.begin_block(&params(), Transport { samples: 64, ..at(pos) }, &shared);
+            let mut done = pos;
+            while next < events.len() && events[next].0 < pos + 64 {
+                c.render(&mut out[done..events[next].0]);
+                done = events[next].0;
+                c.event(events[next].1);
+                next += 1;
+            }
+            c.render(&mut out[done..pos + 64]);
+            c.end_block(64, &shared);
+        }
+        loud_from(&out, j + lat - 0.1, j + lat + 0.4) - (j + lat)
+    };
+    // after silence ("ah" long over), and with "ah" held up to the jump
+    for held in [false, true] {
+        let first = if held { vec![(s(0.05), on(57))] } else { vec![(s(0.0), on(57)), (s(0.05), off(57))] };
+        let mut events = first.clone();
+        if held {
+            events.push((jump, off(57)));
+        }
+        events.push((jump, on(57)));
+        let straight = loud(&events, false);
+        let looped = loud(&events, true);
+        assert!((looped - straight).abs() < 0.02 && straight.abs() < 0.04, "held {held}: 'stra' vowel {looped:+.3} s after a jump, {straight:+.3} s without");
+    }
+}
+
+/// A syllable picked between hearing a note and singing it: that note sings what it was planned
+/// with, and the pick takes effect from the next note.
+#[test]
+fn a_syllable_picked_while_a_note_waits_takes_effect_from_the_next_note() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    shared.send_lyrics(syllables("ah stra la"));
+    let s = |t: f64| (t * FS) as usize;
+    let at = s(0.1);
+    let mut seen = Vec::new();
+    let events = [(at, on(60)), (s(0.6), off(60)), (s(0.6), on(62))];
+    let mut out = vec![0.0f32; 64];
+    let (mut next, mut picked) = (0, false);
+    for pos in (0..s(1.2)).step_by(64) {
+        if pos > at + 64 && !picked {
+            picked = true;
+            shared.edit(|p| p.cursor = Some(2));
+        }
+        c.begin_block(&params(), Transport { samples: 64, ..steady(pos) }, &shared);
+        let mut done = 0;
+        while next < events.len() && events[next].0 < pos + 64 {
+            c.render(&mut out[done..events[next].0 - pos]);
+            done = events[next].0 - pos;
+            c.event(events[next].1);
+            next += 1;
+        }
+        c.render(&mut out[done..]);
+        c.end_block(64, &shared);
+        seen.push((c.singer().sounding_note(), c.singer().sung()));
+    }
+    seen.dedup();
+    let sung: Vec<_> = seen.into_iter().filter(|st| st.0.is_some()).collect();
+    assert_eq!(sung, vec![(Some(60), Some(0)), (Some(62), Some(2))]);
+}
+
+/// A legato note after a picked syllable: its onset ahead counts the coda of the syllable actually
+/// held, not of the one before the pick.
+#[test]
+fn a_legato_note_after_a_pick_plans_the_held_syllables_coda() {
+    let s = |t: f64| (t * FS) as usize;
+    let run = |lyrics: &str, pick: Option<usize>| {
+        let shared = Shared::default();
+        let mut c = core(&shared);
+        shared.send_lyrics(syllables(lyrics));
+        let events = [(s(0.1), on(60)), (s(0.6), on(62))];
+        let mut out = vec![0.0f32; s(1.3) / 64 * 64];
+        let (mut next, mut picked) = (0, false);
+        for pos in (0..out.len()).step_by(64) {
+            if let Some(i) = pick
+                && pos >= s(0.52)
+                && !picked
+            {
+                picked = true;
+                shared.edit(|p| p.cursor = Some(i));
+            }
+            c.begin_block(&params(), Transport { samples: 64, ..steady(pos) }, &shared);
+            let mut done = pos;
+            while next < events.len() && events[next].0 < pos + 64 {
+                c.render(&mut out[done..events[next].0]);
+                done = events[next].0;
+                c.event(events[next].1);
+                next += 1;
+            }
+            c.render(&mut out[done..pos + 64]);
+            c.end_block(64, &shared);
+        }
+        loud_from(&out, 0.6 + SING_LATENCY - 0.05, 1.25)
+    };
+    // "ask" held, then "la": picked from "ask ah la", or simply next in "ask la ah"
+    let picked = run("ask ah la", Some(2));
+    let straight = run("ask la ah", None);
+    assert!((picked - straight).abs() < 0.02, "'la' after a pick at {picked:.3} s, without one {straight:.3} s");
+}
+
+/// Live timing: no latency to report, and each note sounds the moment it is played, also while
+/// the host plays (Track timing would sing it the latency later, its consonants ahead).
+#[test]
+fn live_timing_sings_each_note_when_it_is_played() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    shared.send_lyrics(syllables("ah ah"));
+    let live = VoiceParams { live: true, ..params() };
+    let s = |t: f64| (t * FS) as usize;
+    let events = [(s(0.3), on(57)), (s(0.9), off(57)), (s(1.3), on(60)), (s(1.9), off(60))];
+    let out = run_playing_with(&mut c, &shared, &live, &events, s(2.4), 256);
+    assert_eq!(c.latency_samples(), 0);
+    for t in [0.3, 1.3] {
+        let d = loud_from(&out, t, t + 0.6) - t;
+        assert!((0.0..0.08).contains(&d), "vowel {d:+.3} s after the key");
+    }
+}
+
+/// Switching to Live while notes wait to be sung ahead: they are sung at once, none is lost.
+#[test]
+fn switching_to_live_sings_what_was_waiting() {
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    shared.send_lyrics(syllables("ah ah"));
+    let s = |t: f64| (t * FS) as usize;
+    // a note heard under Track timing, then Live from the next block on, the transport running on
+    let live = VoiceParams { live: true, ..params() };
+    let mut out = vec![0.0f32; 256];
+    for k in 0..(s(0.2) / 256) {
+        let p = if k * 256 < s(0.12) { params() } else { live };
+        c.begin_block(&p, Transport { playing: true, position: Some((k * 256) as f64), samples: 256, ..Default::default() }, &shared);
+        if k * 256 <= s(0.1) && s(0.1) < (k + 1) * 256 {
+            c.event(on(57));
+        }
+        c.render(&mut out);
+        c.end_block(256, &shared);
+    }
+    assert_eq!(c.singer().sounding_note(), Some(57));
+    assert_eq!(c.latency_samples(), 0);
 }

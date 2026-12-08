@@ -92,6 +92,11 @@ impl Singer {
         self.cursor
     }
 
+    /// How many syllables the lyrics have (at least one).
+    pub fn syllable_count(&self) -> usize {
+        self.syllables.len()
+    }
+
     /// The syllable being sung now.
     pub fn sung(&self) -> Option<usize> {
         self.sung
@@ -151,7 +156,7 @@ impl Singer {
         }
         self.scratch.clear();
         let o = LiveNoteOn { body: self.body, vibrato: self.vibrato, tag, legato_from: from.map(|f| (f.syl, f.midi as f64)) };
-        plan_note_on_into(&syl, midi as f64, &o, &mut self.scratch);
+        let _ = plan_note_on_into(&syl, midi as f64, &o, &mut self.scratch);
         let breath = breath_for(velocity);
         for g in self.scratch.iter_mut() {
             if let Some(b) = g.targets.get(ControlKey::BREATH) {
@@ -171,6 +176,28 @@ impl Singer {
         self.scratch.clear();
         plan_melisma_into(midi as f64, &MelismaOptions { vibrato: self.vibrato, tag }, &mut self.scratch);
         e.schedule(&self.scratch, LEAD, false);
+    }
+
+    /// How long after it is played a note's vowel would start (s), were it to sing syllable `at`
+    /// (wrapping; `cursor()` is the next note's) and, if `legato`, sung while the note before it
+    /// (syllable `before`, else the one before `at`) still sounds: its onset
+    /// consonants (and a legato note's glide and coda before them) come first. A caller that hears
+    /// of notes before they are due plays each this much early, so the vowels land on the notes.
+    /// Plans into the scratch buffer (no allocation).
+    pub fn vowel_lead(&mut self, at: usize, before: Option<usize>, midi: u8, legato: bool) -> f64 {
+        let n = self.syllables.len();
+        let i = at % n;
+        let syl = self.syllables[i];
+        if syl.melisma {
+            return LEAD; // the vowel goes on (or starts again without its onset)
+        }
+        let before = before.map_or((i + n - 1) % n, |b| b.min(n - 1));
+        let from = if legato { Some((self.parent_of(before), midi as f64)) } else { None };
+        self.scratch.clear();
+        let o = LiveNoteOn { body: self.body, vibrato: self.vibrato, tag: 0.0, legato_from: from };
+        let vowel = plan_note_on_into(&syl, midi as f64, &o, &mut self.scratch);
+        self.scratch.clear();
+        LEAD + vowel.max(0.0)
     }
 
     /// A key went down. `velocity` in MIDI units (0–127).
