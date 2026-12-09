@@ -26,7 +26,7 @@ mod editor;
 pub mod http;
 pub mod speech;
 
-use self::core::{BREATH_MAX, Core, Event, MIN_SAMPLE_RATE, Prepared, RING_PARAM_DEF, SETTINGS_VERSION, Settings, Shared, Transport, VoiceParams, artic_param_defs, default_tip};
+use self::core::{BEND_RANGE, BEND_RANGE_MAX, BREATH_MAX, Core, Event, MIN_SAMPLE_RATE, Prepared, RING_PARAM_DEF, SETTINGS_VERSION, Settings, Shared, Transport, VoiceParams, artic_param_defs, default_tip};
 
 /// The pronouncing dictionary, parsed once (off the audio thread).
 pub fn g2p() -> &'static EnglishG2P {
@@ -144,6 +144,9 @@ pub struct ChimeraParams {
     pub fry: FloatParam,
     #[id = "glide"]
     pub glide: FloatParam,
+    /// the pitch wheel's range, each way (semitones)
+    #[id = "bend_range"]
+    pub bend_range: IntParam,
     /// the singer's ring: the tube narrowed just above the folds
     #[id = "ring"]
     pub ring: FloatParam,
@@ -246,6 +249,7 @@ impl ChimeraParams {
             rough: percent("Rough", s.roughness),
             fry: percent("Fry", s.fry),
             glide: FloatParam::new("Glide", SCORE_GLIDE as f32, FloatRange::Skewed { min: 0.005, max: 0.6, factor: FloatRange::skew_factor(-2.0) }).with_unit(" ms").with_value_to_string(Arc::new(|v| format!("{:.0}", v * 1000.0))).with_string_to_value(Arc::new(|t| t.trim().trim_end_matches("ms").trim().parse::<f32>().ok().map(|v| v / 1000.0))),
+            bend_range: IntParam::new("Bend Range", BEND_RANGE as i32, IntRange::Linear { min: 0, max: BEND_RANGE_MAX as i32 }).with_unit(" st"),
             ring: percent("Ring", NEUTRAL.epilarynx),
             restart: BoolParam::new("Restart Lyrics On Play", true),
             mpe: BoolParam::new("MPE", true),
@@ -298,6 +302,7 @@ impl ChimeraParams {
             rough: self.rough.value(),
             fry: self.fry.value(),
             glide: self.glide.value(),
+            bend_range: self.bend_range.value() as f32,
             ring: self.ring.value(),
             restart: self.restart.value(),
             mpe: self.mpe.value(),
@@ -327,8 +332,9 @@ impl ChimeraParams {
 /// (ignoring malformed entries such as `null` without losing sibling fields, and defaulting
 /// missing ones to neutral so loading an old project into a modified instance resets to neutral),
 /// clears `Settings.artic`, preserves `Settings.tip_free`, and bumps `Settings.version`.
-/// Partial states that omit `"settings"` reset `Settings` to default, and out-of-range articulator
-/// parameter values are clamped to each parameter's range.
+/// Partial states that omit `"settings"` reset `Settings` to default, out-of-range articulator
+/// parameter values are clamped to each parameter's range, and a missing `bend_range` (a project
+/// from before it) is the old fixed ±2.
 pub fn migrate_state(state: &mut PluginState) {
     let defs = artic_param_defs();
     match state.fields.get("settings").and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok()) {
@@ -387,6 +393,8 @@ pub fn migrate_state(state: &mut PluginState) {
     if let Some(ParamValue::F32(v)) = state.params.get_mut(RING_PARAM_DEF.id) {
         *v = if v.is_finite() { v.clamp(RING_PARAM_DEF.min, RING_PARAM_DEF.max) } else { RING_PARAM_DEF.default };
     }
+    // a project from before `bend_range` bends ±2, as it did then, whatever this instance was set to
+    state.params.entry("bend_range".to_string()).or_insert(ParamValue::I32(BEND_RANGE as i32));
 }
 
 pub struct Chimera {

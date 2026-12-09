@@ -141,6 +141,11 @@ keeps one mask for each and tells the `Singer` only about the first press and th
 `src/ui/midi.ts` does across keyboards. A repeated note-on from the same owner is still a new note, so
 overlapping notes in a piano roll keep the lyrics in step.
 
+In a host's plugin window (macOS and Windows) the computer keyboard belongs to the host: the page's
+letters-as-keys (`Keys.tsx`) are off and keystrokes pass through, so Ableton Live's computer MIDI
+keyboard doesn't play a second note an octave off. Linux's editor, a page in the user's browser,
+keeps them.
+
 ## Real-time safety
 
 `plan_note_on` allocates today (strings per phoneme, a `Vec` per list). The live path becomes
@@ -199,13 +204,14 @@ after it ends, its channel's expression still moves the release.
 - **Pressure** raises the breath, up to 75% above the Breath dial at full pressure, never past the
   dial's top. Poly pressure counts only on the sounding key.
 - **MPE** (host parameter, default on), lower zone only. Channel 1 is the master channel: its bend
-  is the wheel, ±2 semitones. Channels 2–16 are note channels: a note follows its own channel's
+  is the wheel, ± Bend Range semitones (host parameter, 0–24, default 2). Channels 2–16 are note channels: a note follows its own channel's
   bend at ±48 semitones, and its slide moves the brightness up or down from the dial, counted from
-  where the finger landed. With MPE off, a bend on any channel is the ±2 wheel and slide does
+  where the finger landed. With MPE off, a bend on any channel is the wheel and slide does
   nothing. Ableton Live sends MPE only with "Enable MPE Mode" on in the device's context menu.
 
 Pressure and brightness (the Breath and Bright dials included) glide to a new value with a 12 ms
-time constant, so a controller's steps aren't heard. Pitch moves follow the Glide parameter (default
+time constant, so a controller's steps aren't heard. Pitch bends move with a fixed 30 ms time
+constant in every mode, whatever Glide is. Key-to-key pitch moves follow the Glide parameter (default
 30 ms, range 5–600 ms) per mode:
 
 - **Sing:** note-to-note pitch moves — legato (a new pitch while a key is held), held melismas and
@@ -213,7 +219,8 @@ time constant, so a controller's steps aren't heard. Pitch moves follow the Glid
   gaps while gliding). Detached notes (including a dash `-` pressed with no key held), same-pitch
   reattacks during a detached attack and pitch bends stay at the fixed 30 ms time constant
   regardless of Glide (bends do not follow Glide in Sing, scored or unscored).
-- **Play:** note changes and pitch bends glide across the full 5–600 ms range.
+- **Play:** note changes glide across the full 5–600 ms range; pitch bends don't, so a slow Glide
+  doesn't make the wheel sluggish.
 - **Speak and Beatbox:** Glide has no effect (scored pitch contours and hums stay at their fixed
   30 ms time constant).
 
@@ -232,7 +239,8 @@ Host parameters (automatable; IDs are permanent once released):
 
 - **Voice & host:** `gain` (output gain, −30..12 dB), `vibrato` (0..120 ct), `vibrato_rate`
   (3.5..7.5 Hz), `breath` (2..22 cmH2O), `pressed`, `bright`, `breathy`, `rough`, `fry` (0..100 %),
-  `glide` (5..600 ms), `ring` (epilarynx narrowing, 0..100 %: Sing's Ring and Play's Twang),
+  `glide` (5..600 ms), `bend_range` (the wheel's range each way, 0..24 st, default 2; a project
+  saved before it loads at 2), `ring` (epilarynx narrowing, 0..100 %: Sing's Ring and Play's Twang),
   `restart` (Restart Lyrics On Play), `mpe` (MPE).
 - **Play-mode mouth, tongue and throat (Settings v2, full engine/2D-handle ranges):**
   `rounding` (`1 − lipWidth`, 0..100 %, default 50 %), `lips_open` (`lipAp`, −0.4..2.4 cm, default 0.7),

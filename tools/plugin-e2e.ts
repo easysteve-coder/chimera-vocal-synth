@@ -226,6 +226,25 @@ try {
   await until("a host key breathes at its pitch", async () => Math.abs((await tele())!.f0 - 440) < 8);
   await until("the readout follows it", async () => /440 Hz/.test((await page.locator(".s-keys").textContent()) ?? ""));
   await host("off", 69);
+  // the computer keyboard is the host's in its plugin window (Live plays its own note from the same
+  // key): the page plays nothing from letters and lets them through, held or repeating
+  await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    const w = window as never as { __keysPrevented: string[] };
+    w.__keysPrevented = [];
+    window.addEventListener("keydown", (e) => void (e.defaultPrevented && w.__keysPrevented.push(e.key)));
+  });
+  const notesSent = () => page.evaluate(() => (window as never as { __sent: string[] }).__sent.map((m) => JSON.parse(m)).filter((m) => m.type === "note").length);
+  const notesBefore = await notesSent();
+  await until("a host note-off ends it in Play", async () => (await tele())!.gate < 0.1);
+  await page.keyboard.down("w");
+  await page.keyboard.down("w");
+  await page.keyboard.press("z");
+  await page.waitForTimeout(300);
+  await page.keyboard.up("w");
+  check("a letter key plays no note from the page in a host's window", (await notesSent()) === notesBefore && (await tele())!.gate < 0.1, { notes: (await notesSent()) - notesBefore, gate: (await tele())!.gate });
+  check("and goes on to the host", (await page.evaluate(() => (window as never as { __keysPrevented: string[] }).__keysPrevented)).length === 0, await page.evaluate(() => (window as never as { __keysPrevented: string[] }).__keysPrevented));
+  check("the keys don't advertise computer keys there", (await page.locator(".keys").getAttribute("aria-label")) === "Keyboard");
   await page.getByRole("button", { name: "Whisper" }).click();
   await until("a saved setting reaches the project", async () => (await state()).settings.voiced === false);
   await page.getByRole("button", { name: "Whisper" }).click();

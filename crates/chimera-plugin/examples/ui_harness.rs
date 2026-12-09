@@ -63,6 +63,7 @@ fn voice_params(v: &HashMap<String, f32>) -> VoiceParams {
         rough: g("rough"),
         fry: g("fry"),
         glide: g("glide"),
+        bend_range: g("bend_range"),
         ring: g("ring"),
         restart: g("restart") > 0.5,
         mpe: g("mpe") > 0.5,

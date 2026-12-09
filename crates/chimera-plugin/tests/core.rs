@@ -540,6 +540,40 @@ fn a_note_channels_bend_moves_its_note_four_octaves_each_way_and_the_wheel_adds_
 }
 
 #[test]
+fn the_bend_range_parameter_sets_the_wheel_and_leaves_mpe_note_channels_at_48() {
+    assert_eq!(ChimeraParams::default().voice().bend_range, 2.0, "the default stays ±2, as before the parameter");
+    let wheel_full = |range: f32, mpe: bool| {
+        let shared = Shared::default();
+        let mut c = core(&shared);
+        let p = VoiceParams { bend_range: range, mpe, ..params() };
+        run_with(&mut c, &shared, &p, &[(0, on(60)), (0, bend(0, 1.0))], 256, |_| 256);
+        c.engine().voice().bend
+    };
+    for mpe in [false, true] {
+        assert!(close(wheel_full(0.0, mpe), 1.0), "a range of 0 turns the wheel off (mpe {mpe})");
+        assert!(close(wheel_full(2.0, mpe), 2f64.powf(2.0 / 12.0)), "±2 (mpe {mpe})");
+        assert!(close(wheel_full(12.0, mpe), 2.0), "±12 is an octave (mpe {mpe})");
+        assert!(close(wheel_full(24.0, mpe), 4.0), "±24 is two octaves (mpe {mpe})");
+    }
+    // all the way down
+    let shared = Shared::default();
+    let mut c = core(&shared);
+    let p = VoiceParams { bend_range: 24.0, mpe: false, ..params() };
+    run_with(&mut c, &shared, &p, &[(0, on(60)), (0, bend(5, 0.0))], 256, |_| 256);
+    assert!(close(c.engine().voice().bend, 0.25), "two octaves down: {}", c.engine().voice().bend);
+    // a note channel keeps ±48, and the wheel adds its own range on top
+    let p = VoiceParams { bend_range: 12.0, ..params() };
+    run_with(&mut c, &shared, &p, &[(0, Event::AllOff), (0, bend(0, 0.5)), (0, on_ch(60, 2)), (0, bend(2, 0.625))], 256, |_| 256);
+    assert!(close(c.engine().voice().bend, 2.0), "a note channel's eighth up is still an octave: {}", c.engine().voice().bend);
+    run_with(&mut c, &shared, &p, &[(0, bend(0, 1.0))], 256, |_| 256);
+    assert!(close(c.engine().voice().bend, 4.0), "plus the wheel's octave: {}", c.engine().voice().bend);
+    // moving the parameter while the wheel is held moves the pitch at once
+    let p = VoiceParams { bend_range: 24.0, ..params() };
+    run_with(&mut c, &shared, &p, &[], 256, |_| 256);
+    assert!(close(c.engine().voice().bend, 8.0), "the range followed the parameter: {}", c.engine().voice().bend);
+}
+
+#[test]
 fn closing_the_window_goes_back_to_the_hosts_note_and_its_channel() {
     let shared = Shared::default();
     let mut c = core(&shared);
@@ -1419,9 +1453,9 @@ fn automating_every_articulator_parameter_moves_the_engine_in_play() {
     assert_eq!(cp.voice(), VoiceParams::default(), "VoiceParams::default matches ChimeraParams::default");
 
     let param_list = cp.param_map();
-    assert_eq!(param_list.len(), 28, "13 base + 15 new articulator parameters");
+    assert_eq!(param_list.len(), 29, "14 base + 15 articulator parameters");
     let map: std::collections::HashMap<_, _> = param_list.into_iter().map(|(id, ptr, _)| (id, ptr)).collect();
-    assert_eq!(map.len(), 28, "all 28 parameter IDs are distinct");
+    assert_eq!(map.len(), 29, "all 29 parameter IDs are distinct");
 
     // Every articulator parameter exists with matching defaults, ARTIC_SPECS bounds, clean string
     // round-trips, and rejects non-finite text (NaN/inf would serialize to JSON null and corrupt saves).
@@ -2172,7 +2206,7 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
     };
 
     let inst = ClapInstance::new(&host);
-    assert_eq!(inst.by_name.len(), 28);
+    assert_eq!(inst.by_name.len(), 29);
 
     // 1. Non-finite text must be rejected across all new parameters (previously NaN cm2 produced
     //    `"soft_palate":{"f32":null}` and broke state reload)
@@ -2245,8 +2279,8 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
         },
         "fields": { "settings": v021_settings.to_string() }
     });
-    // Dirty `Labiodental` and `Tongue X` before loading v0.2.1
-    reloaded.set_values(&[("Labiodental", 0.9), ("Tongue X", 1.0)]);
+    // Dirty `Labiodental`, `Tongue X` and `Bend Range` before loading v0.2.1
+    reloaded.set_values(&[("Labiodental", 0.9), ("Tongue X", 1.0), ("Bend Range", 12.0)]);
     assert!(reloaded.load(&frame_clap_state(v021_state.to_string().as_bytes())), "v0.2.1 state loads cleanly");
 
     let expect_plain = |name: &str, min: f64, max: f64, want: f64| {
@@ -2267,6 +2301,9 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
     // Omitted params reset to neutral rather than inheriting dirty values
     expect_plain("Labiodental", 0.0, 1.0, chimera::anatomy::human::NEUTRAL.labiodental);
     expect_plain("Tongue X", 1.0, 4.8, chimera::anatomy::human::NEUTRAL.tb_x);
+    // a project from before `bend_range` bends ±2, as it did then (CLAP shows a stepped parameter
+    // as its step, here semitones)
+    assert!((reloaded.get_value("Bend Range") - 2.0).abs() < 1e-4, "Bend Range must reset to ±2 for an old project: {}", reloaded.get_value("Bend Range"));
 
     let resaved = parse_clap_state(&reloaded.save());
     let resaved_settings: Settings = serde_json::from_str(resaved["fields"]["settings"].as_str().unwrap()).unwrap();
@@ -2760,8 +2797,8 @@ fn glide_modes_defaults_play_speak_beatbox_and_body_switch() {
     };
     assert!(beat_short.iter().zip(&beat_long).all(|(a, b)| a.to_bits() == b.to_bits()), "Glide must not affect Beatbox mode");
 
-    // Play: full 5..600 ms range still applies to both note changes and pitch bends (including
-    // simultaneous note + bend moves matching the log-domain exponential curve).
+    // Play: Glide's full 5..600 ms range applies to note changes; pitch bends stay at 30 ms whatever
+    // Glide is, as on most synths (a slow portamento must not make the wheel sluggish).
     let play_fast = VoiceParams { vibrato: 0.0, glide: 0.005, ..params() };
     let play_note_f0 = |glide: f32| {
         let shared = Shared::default();
@@ -2785,9 +2822,9 @@ fn glide_modes_defaults_play_speak_beatbox_and_body_switch() {
         c.engine().voice().glottis.params.f0
     };
     let (pb_5ms, pb_30ms, pb_600ms) = (play_bend_f0(0.005), play_bend_f0(0.03), play_bend_f0(0.6));
-    assert!(pb_5ms > 420.0 && pb_30ms > 300.0 && pb_30ms < 360.0 && pb_600ms > 220.0 && pb_600ms < 232.0, "Play bend glide keeps 5-600 ms range: 5ms={pb_5ms:.1}, 30ms={pb_30ms:.1}, 600ms={pb_600ms:.1}");
+    assert!(pb_30ms > 300.0 && pb_30ms < 360.0 && (pb_5ms - pb_30ms).abs() < 0.5 && (pb_600ms - pb_30ms).abs() < 0.5, "Play bends stay at 30 ms whatever Glide is: 5ms={pb_5ms:.1}, 30ms={pb_30ms:.1}, 600ms={pb_600ms:.1}");
 
-    // Simultaneous note (+12 st) and bend (+12 st) in Play matches the single log-pitch smoother.
+    // Simultaneous note (+12 st) and bend (+12 st) in Play: the note glides at Glide, the bend at 30 ms.
     let step_20ms = (0.02 * FS) as usize;
     let t_20ms = ((step_20ms + 63) / 64) as f64 * (64.0 / FS);
     for glide in [0.03_f32, 0.6] {
@@ -2799,11 +2836,11 @@ fn glide_modes_defaults_play_speak_beatbox_and_body_switch() {
         let start = c.engine().voice().glottis.params.f0;
         run_with(&mut c, &shared, &p, &[(0, on_ch(69, 2)), (0, bend(2, 0.625))], step_20ms, |_| 64);
         let got = c.engine().voice().glottis.params.f0;
-        let expected = start * (880.0 / start).powf(1.0 - (-t_20ms / glide as f64).exp());
+        let expected = start * (440.0 / start).powf(1.0 - (-t_20ms / glide as f64).exp()) * 2f64.powf(1.0 - (-t_20ms / 0.03).exp());
         assert!((got - expected).abs() / expected < 0.02, "Play simultaneous note+bend at {glide}s: got {got:.2}, expected {expected:.2}");
     }
 
-    // Sing never mutates source.f0, and leaving Sing clears bend_glide so Play bends follow Glide.
+    // Sing never mutates source.f0, and Play keeps bends at 30 ms too.
     let shared = Shared::default();
     let settings = Settings { mode: Mode::Sing, f0: 150.0, ..Default::default() };
     let mut c = core_with(&settings, &shared);
@@ -2813,7 +2850,7 @@ fn glide_modes_defaults_play_speak_beatbox_and_body_switch() {
     shared.edit(|p| p.mode = Some(Mode::Play));
     run_with(&mut c, &shared, &long, &[], 256, |_| 256);
     assert_eq!(c.engine().voice().source.f0, 150.0, "leaving Sing must keep Play's pitch");
-    assert_eq!(c.engine().voice().bend_glide, None, "leaving Sing must clear bend_glide");
+    assert_eq!(c.engine().voice().bend_glide, Some(0.03), "Play bends stay at 30 ms, not Glide");
 
     // Body switch in Sing resets to detached (30 ms) and subsequent legato glides at Glide (600 ms)
     shared.edit(|p| p.mode = Some(Mode::Sing));

@@ -29,8 +29,10 @@ pub const MIN_SAMPLE_RATE: f64 = 32000.0;
 pub const DEFAULT_LYRICS: &str = "Hello there, I am a voice made of air.";
 /// Notes from the on-screen keys waiting for the audio thread.
 const MAX_UI_NOTES: usize = 256;
-/// Pitch bend range, each way (semitones).
-const BEND_RANGE: f64 = 2.0;
+/// The wheel's default bend range, each way (semitones): the `bend_range` host parameter's default.
+pub const BEND_RANGE: f32 = 2.0;
+/// The most the `bend_range` host parameter allows, each way (semitones).
+pub const BEND_RANGE_MAX: f32 = 24.0;
 /// A note channel's pitch bend range in MPE, each way (semitones): the MPE default.
 const MPE_BEND_RANGE: f64 = 48.0;
 /// Full pressure raises the breath by this fraction of the Breath parameter.
@@ -262,6 +264,9 @@ pub struct VoiceParams {
     pub rough: f32,
     pub fry: f32,
     pub glide: f32,
+    /// the wheel's bend range, each way (semitones, 0..`BEND_RANGE_MAX`); MPE note channels keep
+    /// their own ±48
+    pub bend_range: f32,
     pub ring: f32,
     pub restart: bool,
     /// MIDI channels 1–15 are MPE note channels, each with its own bend and slide
@@ -298,6 +303,7 @@ impl Default for VoiceParams {
             rough: s.roughness as f32,
             fry: s.fry as f32,
             glide: SCORE_GLIDE as f32,
+            bend_range: BEND_RANGE,
             ring: NEUTRAL.epilarynx as f32,
             restart: true,
             mpe: true,
@@ -913,7 +919,8 @@ impl Core {
                 SingGlide::Tail(g) => (DEFAULT_SOURCE.glide, g, Some(SCORE_GLIDE)),
                 SingGlide::Off => (DEFAULT_SOURCE.glide, SCORE_GLIDE, Some(SCORE_GLIDE)),
             },
-            Mode::Play => (self.params.glide as f64, SCORE_GLIDE, None),
+            // Glide is the keys' portamento; a bend follows the wheel at 30 ms, as in Sing
+            Mode::Play => (self.params.glide as f64, SCORE_GLIDE, Some(SCORE_GLIDE)),
             Mode::Speak | Mode::Beatbox => (DEFAULT_SOURCE.glide, SCORE_GLIDE, None),
         }
     }
@@ -1031,7 +1038,8 @@ impl Core {
         let wheel = if mpe { self.bend[0] } else { self.last_bend };
         let ch = self.expr_channel as usize;
         let note = if mpe && ch != 0 { pow(2.0, (self.bend[ch] as f64 - 0.5) * 2.0 * MPE_BEND_RANGE / 12.0) } else { 1.0 };
-        self.engine.set_bend(self.key_bend * pow(2.0, (wheel as f64 - 0.5) * 2.0 * BEND_RANGE / 12.0) * note);
+        let range = self.params.bend_range.clamp(0.0, BEND_RANGE_MAX) as f64;
+        self.engine.set_bend(self.key_bend * pow(2.0, (wheel as f64 - 0.5) * 2.0 * range / 12.0) * note);
     }
 
     /// The lung pressure and brightness, with the sounding note's pressure and slide on the dials.

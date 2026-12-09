@@ -9,6 +9,13 @@ const KEYMAP: Record<string, number> = { a: 0, w: 1, s: 2, e: 3, d: 4, f: 5, t: 
 const BASES: Record<string, number> = { male: 48, female: 57, child: 60 };
 /** the lowest key, from the nearest preset body (so the keys stay on whole octaves of C/A) */
 const BASE = (b: BodyMix) => BASES[nearestBody(b)];
+/**
+ * In a host's plugin window the computer keyboard is the host's (Live's computer MIDI keyboard, for
+ * one): the page's own keys would play a second note, an octave off, over the host's. So there the
+ * page leaves letters alone and they go on to the host. Linux's editor is a page in a web browser,
+ * a window the host never hears, so it keeps them.
+ */
+const hostOwnsKeys = () => document.documentElement.classList.contains("plugin-page") && !document.documentElement.classList.contains("in-browser");
 
 export function Keys() {
   const body = useStore((s) => s.body);
@@ -29,8 +36,9 @@ export function Keys() {
   useEffect(() => {
     /** pressed key → the note it played (released as that note, whatever the body or octave now) */
     const down = new Map<string, number>();
+    const hostKeys = hostOwnsKeys();
     const onDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (hostKeys || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement;
       if (target && target.tagName === "SELECT") return;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
@@ -90,7 +98,7 @@ export function Keys() {
   };
   return (
     <div className="keys-row">
-      <div className="keys" data-layout="layered" aria-label="Keyboard. Computer keys A to semicolon play notes; Z and X change octave.">
+      <div className="keys" data-layout="layered" aria-label={hostOwnsKeys() ? "Keyboard" : "Keyboard. Computer keys A to semicolon play notes; Z and X change octave."}>
         <div className="white-row">
           {whites.map((m) => (
             <button key={m} className={`key white${held.includes(m) ? " down" : ""}`} onPointerDown={press(m)} aria-label={`Note ${m}`} />
