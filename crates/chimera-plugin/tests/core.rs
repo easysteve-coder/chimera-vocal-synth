@@ -2289,12 +2289,11 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
         serde_json::from_slice(&bytes[8..]).unwrap()
     };
 
-    // 2. Valid text parses -> flush -> save -> reload into a fresh instance (Bend Range included: a
-    //    stepped parameter, which CLAP shows as its step)
+    // 2. Valid text parses -> flush -> save -> reload into a fresh instance (Bend Range included)
     let sp_val = inst.text_to_value("Soft Palate", "0.65 cm2").expect("0.65 cm2 parses");
     let rd_val = inst.text_to_value("Rounding", "80 %").expect("80 % parses");
     let tt_val = inst.text_to_value("Tongue Tip Y", "8.80 cm").expect("8.80 cm parses");
-    inst.set_values(&[("Soft Palate", sp_val), ("Rounding", rd_val), ("Tongue Tip Y", tt_val), ("Bend Range", 12.0)]);
+    inst.set_values(&[("Soft Palate", sp_val), ("Rounding", rd_val), ("Tongue Tip Y", tt_val), ("Bend Range", 0.5)]);
     let saved = inst.save();
     let saved_val = parse_clap_state(&saved);
     let saved_settings: Settings = serde_json::from_str(saved_val["fields"]["settings"].as_str().unwrap()).unwrap();
@@ -2305,13 +2304,27 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
     assert!((reloaded.get_value("Soft Palate") - sp_val).abs() < 1e-4);
     assert!((reloaded.get_value("Rounding") - rd_val).abs() < 1e-4);
     assert!((reloaded.get_value("Tongue Tip Y") - tt_val).abs() < 1e-4);
-    assert!((reloaded.get_value("Bend Range") - 12.0).abs() < 1e-4, "a saved Bend Range comes back: {}", reloaded.get_value("Bend Range"));
-    // an out-of-range saved Bend Range (a hand-edited preset) is clamped, not kept
-    let mut wild = saved_val.clone();
-    wild["params"]["bend_range"] = serde_json::json!({ "i32": 99 });
-    assert!(reloaded.load(&frame_clap_state(wild.to_string().as_bytes())));
-    assert!((reloaded.get_value("Bend Range") - 24.0).abs() < 1e-4, "clamped to 24: {}", reloaded.get_value("Bend Range"));
-    assert_eq!(parse_clap_state(&reloaded.save())["params"]["bend_range"], serde_json::json!({ "i32": 24 }), "and saved as 24");
+    assert!((reloaded.get_value("Bend Range") - 0.5).abs() < 1e-4, "a saved Bend Range of 12 comes back: {}", reloaded.get_value("Bend Range"));
+    // a hand-edited preset: out of range is clamped, between steps rounds, a wrong kind is the default
+    for (saved, want) in [(serde_json::json!({ "f32": 99.0 }), 24.0), (serde_json::json!({ "f32": -5.0 }), 0.0), (serde_json::json!({ "f32": 6.6 }), 7.0), (serde_json::json!({ "i32": 12 }), 2.0)] {
+        let mut wild = saved_val.clone();
+        wild["params"]["bend_range"] = saved.clone();
+        assert!(reloaded.load(&frame_clap_state(wild.to_string().as_bytes())));
+        assert!((reloaded.get_value("Bend Range") * 24.0 - want).abs() < 1e-3, "{saved} loads as {want}: {}", reloaded.get_value("Bend Range") * 24.0);
+        assert_eq!(parse_clap_state(&reloaded.save())["params"]["bend_range"], serde_json::json!({ "f32": want }), "{saved} saves as {want}");
+    }
+    // every whole step from text, the way a host's text box sets it, comes back whole: as an
+    // unstepped parameter VST3 doesn't floor it (an IntParam lost a semitone at 5, 7, 10 ...)
+    for n in 0..=24 {
+        for text in [format!("{n} st"), format!("{n}"), format!("{n}st")] {
+            let v = inst.text_to_value("Bend Range", &text).unwrap_or_else(|| panic!("{text} parses"));
+            assert!((v * 24.0 - n as f64).abs() < 1e-4, "{text}: {}", v * 24.0);
+        }
+    }
+    for text in ["NaN", "inf", "abc"] {
+        assert!(inst.text_to_value("Bend Range", text).is_none(), "{text} is rejected");
+    }
+    assert!(nih_plug::prelude::Param::step_count(&ChimeraParams::default().bend_range).is_none(), "unstepped, so clap-wrapper's VST3 layer doesn't floor it");
 
     // 3. Load a released v0.2.1 12-param project into `reloaded` (which is dirty!) -> legacy 2D
     //    handle poses survive without truncation, omitted params reset to neutral, and saving again
@@ -2346,7 +2359,7 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
         "fields": { "settings": v021_settings.to_string() }
     });
     // Dirty `Labiodental`, `Tongue X` and `Bend Range` before loading v0.2.1
-    reloaded.set_values(&[("Labiodental", 0.9), ("Tongue X", 1.0), ("Bend Range", 12.0)]);
+    reloaded.set_values(&[("Labiodental", 0.9), ("Tongue X", 1.0), ("Bend Range", 0.5)]);
     assert!(reloaded.load(&frame_clap_state(v021_state.to_string().as_bytes())), "v0.2.1 state loads cleanly");
 
     let expect_plain = |name: &str, min: f64, max: f64, want: f64| {
@@ -2367,9 +2380,8 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
     // Omitted params reset to neutral rather than inheriting dirty values
     expect_plain("Labiodental", 0.0, 1.0, chimera::anatomy::human::NEUTRAL.labiodental);
     expect_plain("Tongue X", 1.0, 4.8, chimera::anatomy::human::NEUTRAL.tb_x);
-    // a project from before `bend_range` bends ±2, as it did then (CLAP shows a stepped parameter
-    // as its step, here semitones)
-    assert!((reloaded.get_value("Bend Range") - 2.0).abs() < 1e-4, "Bend Range must reset to ±2 for an old project: {}", reloaded.get_value("Bend Range"));
+    // a project from before `bend_range` bends ±2, as it did then
+    expect_plain("Bend Range", 0.0, 24.0, 2.0);
 
     let resaved = parse_clap_state(&reloaded.save());
     let resaved_settings: Settings = serde_json::from_str(resaved["fields"]["settings"].as_str().unwrap()).unwrap();

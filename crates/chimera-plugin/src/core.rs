@@ -1043,7 +1043,8 @@ impl Core {
         let wheel = if mpe { self.bend[0] } else { self.last_bend };
         let ch = self.expr_channel as usize;
         let note = if mpe && ch != 0 { pow(2.0, (self.bend[ch] as f64 - 0.5) * 2.0 * MPE_BEND_RANGE / 12.0) } else { 1.0 };
-        let range = self.params.bend_range.clamp(0.0, BEND_RANGE_MAX) as f64;
+        // a NaN range would bend the voice to NaN: silence
+        let range = if self.params.bend_range.is_finite() { self.params.bend_range.clamp(0.0, BEND_RANGE_MAX) } else { BEND_RANGE } as f64;
         self.key_bend * pow(2.0, (wheel as f64 - 0.5) * 2.0 * range / 12.0) * note
     }
 

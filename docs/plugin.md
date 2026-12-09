@@ -242,7 +242,7 @@ Host parameters (automatable; IDs are permanent once released):
 
 - **Voice & host:** `gain` (output gain, −30..12 dB), `vibrato` (0..120 ct), `vibrato_rate`
   (3.5..7.5 Hz), `breath` (2..22 cmH2O), `pressed`, `bright`, `breathy`, `rough`, `fry` (0..100 %),
-  `glide` (5..600 ms), `bend_range` (the wheel's range each way, 0..24 st, default 2; a project
+  `glide` (5..600 ms), `bend_range` (the wheel's range each way, 0..24 st in whole steps, default 2; a project
   saved before it loads at 2), `ring` (epilarynx narrowing, 0..100 %: Sing's Ring and Play's Twang),
   `restart` (Restart Lyrics On Play), `mpe` (MPE).
 - **Play-mode mouth, tongue and throat (Settings v2, full engine/2D-handle ranges):**

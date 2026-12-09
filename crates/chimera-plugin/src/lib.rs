@@ -185,9 +185,11 @@ pub struct ChimeraParams {
     #[id = "false_folds"]
     pub false_folds: FloatParam,
     /// the pitch wheel's range, each way (semitones). New parameters go last: some hosts keep
-    /// automation by a parameter's place, not its id.
+    /// automation by a parameter's place, not its id. A float in whole steps, not an `IntParam`:
+    /// clap-wrapper's VST3 layer floors a stepped parameter's value, and nih-plug's f32 rounding
+    /// lands 5, 7, 10, 14, 17, 20 and 23 just under, so a fifth became a tritone.
     #[id = "bend_range"]
-    pub bend_range: IntParam,
+    pub bend_range: FloatParam,
     #[persist = "settings"]
     pub settings: PersistedSettings,
     /// the editor window's size (points)
@@ -250,7 +252,11 @@ impl ChimeraParams {
             rough: percent("Rough", s.roughness),
             fry: percent("Fry", s.fry),
             glide: FloatParam::new("Glide", SCORE_GLIDE as f32, FloatRange::Skewed { min: 0.005, max: 0.6, factor: FloatRange::skew_factor(-2.0) }).with_unit(" ms").with_value_to_string(Arc::new(|v| format!("{:.0}", v * 1000.0))).with_string_to_value(Arc::new(|t| t.trim().trim_end_matches("ms").trim().parse::<f32>().ok().map(|v| v / 1000.0))),
-            bend_range: IntParam::new("Bend Range", BEND_RANGE as i32, IntRange::Linear { min: 0, max: BEND_RANGE_MAX as i32 }).with_unit(" st"),
+            bend_range: FloatParam::new("Bend Range", BEND_RANGE, FloatRange::Linear { min: 0.0, max: BEND_RANGE_MAX })
+                .with_step_size(1.0)
+                .with_unit(" st")
+                .with_value_to_string(formatters::v2s_f32_rounded(0))
+                .with_string_to_value(Arc::new(|t| parse_finite(t.trim().trim_end_matches("st")))),
             ring: percent("Ring", NEUTRAL.epilarynx),
             restart: BoolParam::new("Restart Lyrics On Play", true),
             mpe: BoolParam::new("MPE", true),
@@ -303,7 +309,7 @@ impl ChimeraParams {
             rough: self.rough.value(),
             fry: self.fry.value(),
             glide: self.glide.value(),
-            bend_range: self.bend_range.value() as f32,
+            bend_range: self.bend_range.value(),
             ring: self.ring.value(),
             restart: self.restart.value(),
             mpe: self.mpe.value(),
@@ -395,12 +401,13 @@ pub fn migrate_state(state: &mut PluginState) {
         *v = if v.is_finite() { v.clamp(RING_PARAM_DEF.min, RING_PARAM_DEF.max) } else { RING_PARAM_DEF.default };
     }
     // a project from before `bend_range` bends ±2, as it did then, whatever this instance was set to;
-    // a value out of range or of the wrong kind is clamped or the default
+    // a value out of range is clamped to a whole step in range; one not finite or of the wrong kind
+    // is the default
     let range = match state.params.get("bend_range") {
-        Some(ParamValue::I32(v)) => (*v).clamp(0, BEND_RANGE_MAX as i32),
-        _ => BEND_RANGE as i32,
+        Some(ParamValue::F32(v)) if v.is_finite() => v.clamp(0.0, BEND_RANGE_MAX).round(),
+        _ => BEND_RANGE,
     };
-    state.params.insert("bend_range".to_string(), ParamValue::I32(range));
+    state.params.insert("bend_range".to_string(), ParamValue::F32(range));
 }
 
 pub struct Chimera {

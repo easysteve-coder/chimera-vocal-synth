@@ -134,6 +134,7 @@ fn the_audio_threads_path_does_not_allocate() {
             soft_palate: -0.15 + 0.2 * round as f32,
             larynx: -0.5 + 0.25 * round as f32,
             false_folds: 0.1 * round as f32,
+            bend_range: (2 + 5 * round) as f32,
             ..params()
         };
         measured(&mut c, &moved, t, &mut buf, &[]);
