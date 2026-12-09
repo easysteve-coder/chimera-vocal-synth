@@ -145,13 +145,6 @@ impl Engine {
         self.voice.bend = ratio;
     }
 
-    /// Bend to this ratio at once while the pitch sounding stays where it is: the jump joins the
-    /// key's glide (`source.glide`) instead of the bend's. For a note that hands over to another
-    /// channel's bend, so a slow portamento doesn't sag between them.
-    pub fn carry_bend(&mut self, ratio: f64) {
-        self.voice.carry_bend(ratio);
-    }
-
     /// Pitch glide time constant while a score controls pitch (s), floored at 30 ms.
     pub fn set_score_glide(&mut self, seconds: f64) {
         self.voice.score_glide = seconds;

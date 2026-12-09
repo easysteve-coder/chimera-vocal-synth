@@ -573,36 +573,30 @@ fn the_bend_range_parameter_sets_the_wheel_and_leaves_mpe_note_channels_at_48() 
     assert!(close(c.engine().voice().bend, 8.0), "the range followed the parameter: {}", c.engine().voice().bend);
 }
 
-/// Found by review: with Play's bends at 30 ms and a slow Glide, a key handing over to another MPE
-/// channel sagged (C4 bent up an octave, then C5 unbent: the same pitch, yet it fell to 298 Hz and
-/// was still at 478 Hz after 1.2 s). The change of bend belongs to the move between keys.
+/// Found by review: through VST3 a note-on arrives before its channel's bend reset (clap-wrapper
+/// orders a same-sample note before a controller, and a controller can land up to a block late). A
+/// reused channel's stale bend must not drag the key's glide: an earlier attempt to fold a handover's
+/// bend change into the glide took C4 → C5 down 819 cents first.
 #[test]
-fn play_keys_handing_over_between_bent_channels_glide_as_one_move() {
-    let shared = Shared::default();
-    let settings = Settings { mode: Mode::Play, ..Default::default() };
-    let mut c = core_with(&settings, &shared);
-    let p = VoiceParams { vibrato: 0.0, glide: 0.6, ..params() };
-    let f0 = |c: &Core| c.engine().voice().glottis.params.f0;
-    run_with(&mut c, &shared, &p, &[(0, on_ch(60, 2)), (0, bend(2, 0.5 + 0.5 / 4.0))], 3 * FS as usize, |_| 256);
-    let start = f0(&c);
-    // (the voice drifts by a few cents on its own)
-    assert!((1200.0 * (start / 523.25).log2()).abs() < 25.0, "C4 bent an octave up: {start:.1}");
-    let mut worst = 0.0f64;
-    // to C5 on an unbent channel, then back to the held C4 (the legato fallback): the same pitch
-    for ev in [on_ch(72, 3), Event::NoteOff { midi: 72 }] {
-        run_with(&mut c, &shared, &p, &[(0, ev)], 64, |_| 64);
+fn a_reused_channels_stale_bend_reset_after_its_note_doesnt_drag_the_glide() {
+    for reset_at in [0usize, 300] {
+        let shared = Shared::default();
+        let settings = Settings { mode: Mode::Play, ..Default::default() };
+        let mut c = core_with(&settings, &shared);
+        let p = VoiceParams { vibrato: 0.0, glide: 0.6, ..params() };
+        let f0 = |c: &Core| c.engine().voice().glottis.params.f0;
+        // channel 3's last note ended bent up an octave; C4 is held on channel 2
+        run_with(&mut c, &shared, &p, &[(0, on_ch(64, 3)), (0, bend(3, 0.5 + 0.5 / 4.0)), (256, Event::NoteOff { midi: 64 }), (512, on_ch(60, 2))], 3 * FS as usize, |_| 256);
+        let start = f0(&c);
+        run_with(&mut c, &shared, &p, &[(0, on_ch(72, 3)), (reset_at, bend(3, 0.5))], 64, |_| 64);
+        let mut lowest = start;
         for _ in 0..40 {
             run_with(&mut c, &shared, &p, &[], 1024, |_| 256);
-            worst = worst.max((1200.0 * (f0(&c) / start).log2()).abs());
+            lowest = lowest.min(f0(&c));
         }
+        let dip = 1200.0 * (start / lowest).log2();
+        assert!(dip < 30.0, "C4 → C5 with the reset {reset_at} samples after the note dipped {dip:.0} cents");
     }
-    assert!(worst < 30.0, "two keys at the same pitch must not sag between them: {worst:.0} cents");
-    // and a real move between keys glides at Glide: C4+12 → C5+12 (an octave up; an MPE controller
-    // sends the new channel's bend before its note)
-    run_with(&mut c, &shared, &p, &[(0, bend(4, 0.5 + 0.5 / 4.0)), (0, on_ch(72, 4))], 64, |_| 64);
-    run_with(&mut c, &shared, &p, &[], (0.1 * FS) as usize, |_| 256);
-    let cents = 1200.0 * (f0(&c) / start).log2();
-    assert!(cents > 50.0 && cents < 400.0, "100 ms into a 600 ms glide up an octave: {cents:.0} cents");
 }
 
 /// Found by review: a full note-channel bend (+48) plus a full ±24 wheel on A6 asks the glottis for

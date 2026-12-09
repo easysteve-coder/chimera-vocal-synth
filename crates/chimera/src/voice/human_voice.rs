@@ -276,13 +276,6 @@ pub fn oversample_for(fs_out: f64) -> usize {
 }
 
 impl HumanVoice {
-    /// See [`crate::engine::Engine::carry_bend`].
-    pub fn carry_bend(&mut self, ratio: f64) {
-        self.f0 *= self.bend_sm / ratio;
-        self.bend = ratio;
-        self.bend_sm = ratio;
-    }
-
     /// A voice rendering at `fs_out`, simulating at `fs_out · oversample`.
     pub fn new(fs_out: f64, body: HumanBody, oversample: usize) -> Self {
         let m = oversample;

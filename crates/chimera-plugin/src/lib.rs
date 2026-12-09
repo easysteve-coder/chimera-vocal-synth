@@ -404,7 +404,8 @@ pub fn migrate_state(state: &mut PluginState) {
     // a value out of range is clamped to a whole step in range; one not finite or of the wrong kind
     // is the default
     let range = match state.params.get("bend_range") {
-        Some(ParamValue::F32(v)) if v.is_finite() => v.clamp(0.0, BEND_RANGE_MAX).round(),
+        // (+ 0.0: a saved -0 would show as "-0 st")
+        Some(ParamValue::F32(v)) if v.is_finite() => v.clamp(0.0, BEND_RANGE_MAX).round() + 0.0,
         _ => BEND_RANGE,
     };
     state.params.insert("bend_range".to_string(), ParamValue::F32(range));

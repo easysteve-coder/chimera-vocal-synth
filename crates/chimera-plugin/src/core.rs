@@ -1034,18 +1034,13 @@ impl Core {
 
     /// The engine's bend: the key's transposition, the wheel, and the sounding note's own bend.
     fn update_bend(&mut self) {
-        let ratio = self.bend_ratio();
-        self.engine.set_bend(ratio);
-    }
-
-    fn bend_ratio(&self) -> f64 {
         let mpe = self.params.mpe;
         let wheel = if mpe { self.bend[0] } else { self.last_bend };
         let ch = self.expr_channel as usize;
         let note = if mpe && ch != 0 { pow(2.0, (self.bend[ch] as f64 - 0.5) * 2.0 * MPE_BEND_RANGE / 12.0) } else { 1.0 };
         // a NaN range would bend the voice to NaN: silence
         let range = if self.params.bend_range.is_finite() { self.params.bend_range.clamp(0.0, BEND_RANGE_MAX) } else { BEND_RANGE } as f64;
-        self.key_bend * pow(2.0, (wheel as f64 - 0.5) * 2.0 * range / 12.0) * note
+        self.engine.set_bend(self.key_bend * pow(2.0, (wheel as f64 - 0.5) * 2.0 * range / 12.0) * note);
     }
 
     /// The lung pressure and brightness, with the sounding note's pressure and slide on the dials.
@@ -1113,16 +1108,8 @@ impl Core {
         let Some(note) = self.sounding() else { return };
         self.expr_note = Some(note);
         self.expr_channel = self.note_channel[note as usize];
-        // a key handing over to another channel's bend in Play: that change of bend is part of the
-        // move to the new key, so it glides with Glide, not the bend's 30 ms (a slow Glide would
-        // otherwise sag between two keys bent to the same pitch)
-        let ratio = self.bend_ratio();
-        if self.mode == Mode::Play && ratio != self.engine.voice().bend {
-            self.engine.carry_bend(ratio);
-        } else {
-            self.engine.set_bend(ratio);
-        }
         // the same key on the same channel still starts its slide over
+        self.update_bend();
         self.glide_expression();
     }
 

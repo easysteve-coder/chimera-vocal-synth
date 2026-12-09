@@ -223,7 +223,12 @@ with the voice's 60 ms default). Key-to-key pitch moves follow the Glide paramet
   reattacks during a detached attack and pitch bends stay at the fixed 30 ms time constant
   regardless of Glide (bends do not follow Glide in Sing, scored or unscored).
 - **Play:** note changes glide across the full 5–600 ms range; pitch bends don't, so a slow Glide
-  doesn't make the wheel sluggish.
+  doesn't make the wheel sluggish. With MPE, a new key's channel brings its own bend, and the change
+  from the old note's bend to the new one's also moves at 30 ms while the key glides: under a slow
+  Glide, a legato move from a bent note dips by the old bend before gliding on (a few cents for
+  vibrato, an octave for a note bent an octave). Folding that change into the glide was tried and
+  dropped: through VST3 a note-on arrives before its channel's bend reset, so a reused channel's
+  stale bend was folded in too.
 - **Speak and Beatbox:** Glide has no effect (scored pitch contours and hums stay at their fixed
   30 ms time constant).
 
