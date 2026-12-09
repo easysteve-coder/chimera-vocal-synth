@@ -3,19 +3,15 @@ import { useStore } from "../store.ts";
 import { midiSupported } from "../midi.ts";
 import { nearestBody, type BodyMix } from "../body.ts";
 import { Chip } from "./Screen.tsx";
+import { hostOwnsLetters } from "../hostKeys.ts";
 
 /** Computer-keyboard layout: two rows like a piano (A W S E D F T G Y H U J K O L P ;). */
 const KEYMAP: Record<string, number> = { a: 0, w: 1, s: 2, e: 3, d: 4, f: 5, t: 6, g: 7, y: 8, h: 9, u: 10, j: 11, k: 12, o: 13, l: 14, p: 15, ";": 16 };
 const BASES: Record<string, number> = { male: 48, female: 57, child: 60 };
 /** the lowest key, from the nearest preset body (so the keys stay on whole octaves of C/A) */
 const BASE = (b: BodyMix) => BASES[nearestBody(b)];
-/**
- * In a host's plugin window the computer keyboard is the host's (Live's computer MIDI keyboard, for
- * one): the page's own keys would play a second note, an octave off, over the host's. So there the
- * page leaves letters alone and they go on to the host. Linux's editor is a page in a web browser,
- * a window the host never hears, so it keeps them.
- */
-const hostOwnsKeys = () => document.documentElement.classList.contains("plugin-page") && !document.documentElement.classList.contains("in-browser");
+/** letters play no notes here, but Z and X still move the on-screen keys (the page never held those back) */
+const hostOwnsKeys = () => hostOwnsLetters(document.documentElement.classList, navigator.platform);
 
 export function Keys() {
   const body = useStore((s) => s.body);
@@ -38,7 +34,7 @@ export function Keys() {
     const down = new Map<string, number>();
     const hostKeys = hostOwnsKeys();
     const onDown = (e: KeyboardEvent) => {
-      if (hostKeys || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement;
       if (target && target.tagName === "SELECT") return;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
@@ -49,7 +45,7 @@ export function Keys() {
         octave.current = Math.max(-2, Math.min(2, octave.current + (k === "z" ? -1 : 1)));
         setShownOctave(octave.current);
       }
-      if (!(k in KEYMAP) || down.has(k)) return;
+      if (hostKeys || !(k in KEYMAP) || down.has(k)) return;
       const midi = BASE(useStore.getState().body) + octave.current * 12 + KEYMAP[k];
       down.set(k, midi);
       void start();
@@ -98,7 +94,7 @@ export function Keys() {
   };
   return (
     <div className="keys-row">
-      <div className="keys" data-layout="layered" aria-label={hostOwnsKeys() ? "Keyboard" : "Keyboard. Computer keys A to semicolon play notes; Z and X change octave."}>
+      <div className="keys" data-layout="layered" aria-label={hostOwnsKeys() ? "Keyboard. Z and X change octave." : "Keyboard. Computer keys A to semicolon play notes; Z and X change octave."}>
         <div className="white-row">
           {whites.map((m) => (
             <button key={m} className={`key white${held.includes(m) ? " down" : ""}`} onPointerDown={press(m)} aria-label={`Note ${m}`} />

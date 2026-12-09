@@ -573,6 +573,58 @@ fn the_bend_range_parameter_sets_the_wheel_and_leaves_mpe_note_channels_at_48() 
     assert!(close(c.engine().voice().bend, 8.0), "the range followed the parameter: {}", c.engine().voice().bend);
 }
 
+/// Found by review: with Play's bends at 30 ms and a slow Glide, a key handing over to another MPE
+/// channel sagged (C4 bent up an octave, then C5 unbent: the same pitch, yet it fell to 298 Hz and
+/// was still at 478 Hz after 1.2 s). The change of bend belongs to the move between keys.
+#[test]
+fn play_keys_handing_over_between_bent_channels_glide_as_one_move() {
+    let shared = Shared::default();
+    let settings = Settings { mode: Mode::Play, ..Default::default() };
+    let mut c = core_with(&settings, &shared);
+    let p = VoiceParams { vibrato: 0.0, glide: 0.6, ..params() };
+    let f0 = |c: &Core| c.engine().voice().glottis.params.f0;
+    run_with(&mut c, &shared, &p, &[(0, on_ch(60, 2)), (0, bend(2, 0.5 + 0.5 / 4.0))], 3 * FS as usize, |_| 256);
+    let start = f0(&c);
+    // (the voice drifts by a few cents on its own)
+    assert!((1200.0 * (start / 523.25).log2()).abs() < 25.0, "C4 bent an octave up: {start:.1}");
+    let mut worst = 0.0f64;
+    // to C5 on an unbent channel, then back to the held C4 (the legato fallback): the same pitch
+    for ev in [on_ch(72, 3), Event::NoteOff { midi: 72 }] {
+        run_with(&mut c, &shared, &p, &[(0, ev)], 64, |_| 64);
+        for _ in 0..40 {
+            run_with(&mut c, &shared, &p, &[], 1024, |_| 256);
+            worst = worst.max((1200.0 * (f0(&c) / start).log2()).abs());
+        }
+    }
+    assert!(worst < 30.0, "two keys at the same pitch must not sag between them: {worst:.0} cents");
+    // and a real move between keys glides at Glide: C4+12 → C5+12 (an octave up; an MPE controller
+    // sends the new channel's bend before its note)
+    run_with(&mut c, &shared, &p, &[(0, bend(4, 0.5 + 0.5 / 4.0)), (0, on_ch(72, 4))], 64, |_| 64);
+    run_with(&mut c, &shared, &p, &[], (0.1 * FS) as usize, |_| 256);
+    let cents = 1200.0 * (f0(&c) / start).log2();
+    assert!(cents > 50.0 && cents < 400.0, "100 ms into a 600 ms glide up an octave: {cents:.0} cents");
+}
+
+/// Found by review: a full note-channel bend (+48) plus a full ±24 wheel on A6 asks the glottis for
+/// 112 kHz, past its internal rate. Its phase then ran up thousands of cycles it could only pay back
+/// one a sample, and after both bends came back the held note stayed silent for over half a second.
+#[test]
+fn a_bend_past_the_glottis_rate_comes_back_sounding() {
+    let rms = |x: &[f32]| (x.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>() / x.len().max(1) as f64).sqrt();
+    let after_centre = |range: f32| {
+        let shared = Shared::default();
+        let settings = Settings { mode: Mode::Play, ..Default::default() };
+        let mut c = core_with(&settings, &shared);
+        let p = VoiceParams { bend_range: range, ..params() };
+        run_with(&mut c, &shared, &p, &[(0, on_ch(93, 2))], FS as usize / 2, |_| 256);
+        run_with(&mut c, &shared, &p, &[(0, bend(2, 1.0)), (0, bend(0, 1.0))], 2 * FS as usize, |_| 256);
+        run_with(&mut c, &shared, &p, &[(0, bend(2, 0.5)), (0, bend(0, 0.5))], FS as usize / 10, |_| 256);
+        rms(&run_with(&mut c, &shared, &p, &[], FS as usize / 2, |_| 256))
+    };
+    let (narrow, wide) = (after_centre(2.0), after_centre(24.0));
+    assert!(narrow > 1e-3 && wide > 0.5 * narrow, "the held note sounds again once the bends are back: ±2 {narrow:.4}, ±24 {wide:.4}");
+}
+
 #[test]
 fn closing_the_window_goes_back_to_the_hosts_note_and_its_channel() {
     let shared = Shared::default();
@@ -1454,6 +1506,12 @@ fn automating_every_articulator_parameter_moves_the_engine_in_play() {
 
     let param_list = cp.param_map();
     assert_eq!(param_list.len(), 29, "14 base + 15 articulator parameters");
+    // some hosts key saved automation by index, not id: released parameters keep their places and
+    // new ones go at the end
+    let released = ["gain", "vibrato", "vibrato_rate", "breath", "pressed", "bright", "breathy", "rough", "fry", "glide", "ring", "restart", "mpe", "rounding", "lips_open", "lip_protrude", "jaw", "tongue_x", "tongue_y", "tongue_tip_x", "tongue_tip_y", "tongue_root", "tip_curl", "labiodental", "lateral", "soft_palate", "larynx", "false_folds"];
+    let order: Vec<&str> = param_list.iter().map(|(id, _, _)| id.as_str()).collect();
+    assert_eq!(order[..released.len()], released, "released parameters keep their order");
+    assert_eq!(order[released.len()..], ["bend_range"], "then the new ones");
     let map: std::collections::HashMap<_, _> = param_list.into_iter().map(|(id, ptr, _)| (id, ptr)).collect();
     assert_eq!(map.len(), 29, "all 29 parameter IDs are distinct");
 
@@ -2231,11 +2289,12 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
         serde_json::from_slice(&bytes[8..]).unwrap()
     };
 
-    // 2. Valid text parses -> flush -> save -> reload into a fresh instance
+    // 2. Valid text parses -> flush -> save -> reload into a fresh instance (Bend Range included: a
+    //    stepped parameter, which CLAP shows as its step)
     let sp_val = inst.text_to_value("Soft Palate", "0.65 cm2").expect("0.65 cm2 parses");
     let rd_val = inst.text_to_value("Rounding", "80 %").expect("80 % parses");
     let tt_val = inst.text_to_value("Tongue Tip Y", "8.80 cm").expect("8.80 cm parses");
-    inst.set_values(&[("Soft Palate", sp_val), ("Rounding", rd_val), ("Tongue Tip Y", tt_val)]);
+    inst.set_values(&[("Soft Palate", sp_val), ("Rounding", rd_val), ("Tongue Tip Y", tt_val), ("Bend Range", 12.0)]);
     let saved = inst.save();
     let saved_val = parse_clap_state(&saved);
     let saved_settings: Settings = serde_json::from_str(saved_val["fields"]["settings"].as_str().unwrap()).unwrap();
@@ -2246,6 +2305,13 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
     assert!((reloaded.get_value("Soft Palate") - sp_val).abs() < 1e-4);
     assert!((reloaded.get_value("Rounding") - rd_val).abs() < 1e-4);
     assert!((reloaded.get_value("Tongue Tip Y") - tt_val).abs() < 1e-4);
+    assert!((reloaded.get_value("Bend Range") - 12.0).abs() < 1e-4, "a saved Bend Range comes back: {}", reloaded.get_value("Bend Range"));
+    // an out-of-range saved Bend Range (a hand-edited preset) is clamped, not kept
+    let mut wild = saved_val.clone();
+    wild["params"]["bend_range"] = serde_json::json!({ "i32": 99 });
+    assert!(reloaded.load(&frame_clap_state(wild.to_string().as_bytes())));
+    assert!((reloaded.get_value("Bend Range") - 24.0).abs() < 1e-4, "clamped to 24: {}", reloaded.get_value("Bend Range"));
+    assert_eq!(parse_clap_state(&reloaded.save())["params"]["bend_range"], serde_json::json!({ "i32": 24 }), "and saved as 24");
 
     // 3. Load a released v0.2.1 12-param project into `reloaded` (which is dirty!) -> legacy 2D
     //    handle poses survive without truncation, omitted params reset to neutral, and saving again

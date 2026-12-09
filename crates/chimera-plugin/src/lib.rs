@@ -144,9 +144,6 @@ pub struct ChimeraParams {
     pub fry: FloatParam,
     #[id = "glide"]
     pub glide: FloatParam,
-    /// the pitch wheel's range, each way (semitones)
-    #[id = "bend_range"]
-    pub bend_range: IntParam,
     /// the singer's ring: the tube narrowed just above the folds
     #[id = "ring"]
     pub ring: FloatParam,
@@ -187,6 +184,10 @@ pub struct ChimeraParams {
     pub larynx: FloatParam,
     #[id = "false_folds"]
     pub false_folds: FloatParam,
+    /// the pitch wheel's range, each way (semitones). New parameters go last: some hosts keep
+    /// automation by a parameter's place, not its id.
+    #[id = "bend_range"]
+    pub bend_range: IntParam,
     #[persist = "settings"]
     pub settings: PersistedSettings,
     /// the editor window's size (points)
@@ -393,8 +394,13 @@ pub fn migrate_state(state: &mut PluginState) {
     if let Some(ParamValue::F32(v)) = state.params.get_mut(RING_PARAM_DEF.id) {
         *v = if v.is_finite() { v.clamp(RING_PARAM_DEF.min, RING_PARAM_DEF.max) } else { RING_PARAM_DEF.default };
     }
-    // a project from before `bend_range` bends ±2, as it did then, whatever this instance was set to
-    state.params.entry("bend_range".to_string()).or_insert(ParamValue::I32(BEND_RANGE as i32));
+    // a project from before `bend_range` bends ±2, as it did then, whatever this instance was set to;
+    // a value out of range or of the wrong kind is clamped or the default
+    let range = match state.params.get("bend_range") {
+        Some(ParamValue::I32(v)) => (*v).clamp(0, BEND_RANGE_MAX as i32),
+        _ => BEND_RANGE as i32,
+    };
+    state.params.insert("bend_range".to_string(), ParamValue::I32(range));
 }
 
 pub struct Chimera {

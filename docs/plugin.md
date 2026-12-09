@@ -141,10 +141,12 @@ keeps one mask for each and tells the `Singer` only about the first press and th
 `src/ui/midi.ts` does across keyboards. A repeated note-on from the same owner is still a new note, so
 overlapping notes in a piano roll keep the lyrics in step.
 
-In a host's plugin window (macOS and Windows) the computer keyboard belongs to the host: the page's
-letters-as-keys (`Keys.tsx`) are off and keystrokes pass through, so Ableton Live's computer MIDI
-keyboard doesn't play a second note an octave off. Linux's editor, a page in the user's browser,
-keeps them.
+In a host's plugin window on macOS the computer keyboard is the host's: the page's
+letters play no notes (`Keys.tsx`) and the page doesn't hold them back, so Ableton Live's computer
+MIDI keyboard isn't joined by a second note an octave off. Z and X still move the on-screen keys.
+Whether a keystroke then reaches the host is up to WKWebView and the host. Windows' WebView2 hands
+the host no keys, so there the page keeps its letters, as does Linux's editor, a page in the user's
+browser (`src/ui/hostKeys.ts`).
 
 ## Real-time safety
 
@@ -210,8 +212,9 @@ after it ends, its channel's expression still moves the release.
   nothing. Ableton Live sends MPE only with "Enable MPE Mode" on in the device's context menu.
 
 Pressure and brightness (the Breath and Bright dials included) glide to a new value with a 12 ms
-time constant, so a controller's steps aren't heard. Pitch bends move with a fixed 30 ms time
-constant in every mode, whatever Glide is. Key-to-key pitch moves follow the Glide parameter (default
+time constant, so a controller's steps aren't heard. Glide never slows a pitch bend: bends move with
+a 30 ms time constant in Sing and Play (and in Speak and Beatbox while a plan holds the pitch, else
+with the voice's 60 ms default). Key-to-key pitch moves follow the Glide parameter (default
 30 ms, range 5–600 ms) per mode:
 
 - **Sing:** note-to-note pitch moves — legato (a new pitch while a key is held), held melismas and
