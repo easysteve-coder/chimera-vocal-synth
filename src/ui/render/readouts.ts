@@ -3,7 +3,7 @@
  * (big numerals in each control's colour). Shared by the 2D and 3D anatomy views.
  */
 import { TEXT, V } from "../colors.ts";
-import { dot, ipaGlyph, label, LABEL_MIN } from "./vector.ts";
+import { dot, ipaGlyph, label, LABEL_MIN, labelWidth, wrapLabel } from "./vector.ts";
 
 /** an OP-1 style readout in the space under the chin */
 export interface Slot {
@@ -24,6 +24,18 @@ export interface ReadoutLayout {
   /** top-left of the 2×2 slot grid (wide layout); the grid fills from there to the bottom right */
   slotX: number;
   slotY: number;
+}
+
+/** the corner the wide layout's formants and info lines take (top right), for text that must keep clear of it */
+export function readoutCorner(ctx: CanvasRenderingContext2D, layout: ReadoutLayout, formants: number[], info: string[]): { x0: number; y1: number } | null {
+  if (layout.compact || (formants.length < 3 && !info.length)) return null;
+  const fx = layout.w - 18;
+  let x0 = formants.length >= 3 ? fx - 78 : fx, y = formants.length >= 3 ? 136 : 26;
+  for (const s of info) {
+    x0 = Math.min(x0, fx - labelWidth(ctx, s, { size: LABEL_MIN, ls: 0.14 }));
+    y += 16;
+  }
+  return { x0, y1: y - 12 };
 }
 
 export function drawReadouts(ctx: CanvasRenderingContext2D, layout: ReadoutLayout, formants: number[], info: string[], slots: Slot[]): void {
@@ -78,7 +90,10 @@ function drawReadoutsCompact(ctx: CanvasRenderingContext2D, layout: ReadoutLayou
   four.forEach((s, i) => {
     const cx = 12 + i * cw;
     dot(ctx, cx + 4, y0, 3, s.color);
-    label(ctx, s.label.toUpperCase(), cx + 12, y0 + 3, { size: LABEL_MIN, color: s.color, ls: 0.14 });
+    // a name too long for its column (SOFT PALATE on a phone) takes a line above
+    const lo = { size: LABEL_MIN, color: s.color, ls: 0.14 };
+    const lines = wrapLabel(ctx, s.label.toUpperCase(), cw - 16, lo);
+    lines.forEach((line, j) => label(ctx, line, cx + 12, y0 + 3 - (lines.length - 1 - j) * 13, lo));
     const by = y0 + 18 + big;
     if (s.ipa) ipaGlyph(ctx, cx + big * 0.5, by, s.value, big * 1.4, s.color);
     else label(ctx, s.value.toUpperCase(), cx, by, { size: s.value.length > 3 ? big * 0.62 : big, color: s.color, weight: "m", ls: 0.02 });

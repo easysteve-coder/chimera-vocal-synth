@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { inPlugin } from "../../audio/pluginBridge.ts";
 import { useStore } from "../store.ts";
-import { useSing, playTune, stopSinging, soundingSyllable, sungNow, TUNES, ensureDictionary } from "../singing.ts";
+import { useSing, playTune, stopSinging, soundingSyllable, sungNow, TUNES, ensureDictionary, ENV_STYLE_NAMES } from "../singing.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { canRecord, Clip } from "../../song/record.ts";
 import { mouthWords } from "../mouthWords.ts";
@@ -141,6 +141,12 @@ function SongControls() {
   const setTempo = useSing((s) => s.setTempo);
   const key = useSing((s) => s.key);
   const setKey = useSing((s) => s.setKey);
+  const legato = useSing((s) => s.legato);
+  const setLegato = useSing((s) => s.setLegato);
+  const env = { vibratoDelay: useSing((s) => s.vibratoDelay), vibratoRise: useSing((s) => s.vibratoRise), envDelay: useSing((s) => s.envDelay), envRise: useSing((s) => s.envRise), envStyles: useSing((s) => s.envStyles) };
+  const setEnvelope = useSing((s) => s.setEnvelope);
+  const setEnvStyle = useSing((s) => s.setEnvStyle);
+  const ms = (v: number) => ({ value: String(Math.round(v * 1000)), unit: "ms" });
   return (
     <EncoderPages
       label="Song voice"
@@ -155,6 +161,35 @@ function SongControls() {
             { label: "Ring", value: epilarynx, min: 0, max: 1, onChange: (v) => setArtic({ epilarynx: v }), format: (v) => ({ value: String(Math.round(v * 100)), unit: "%" }) },
           ],
         },
+        // how the plugin joins the host's notes: a gap up to 150 ms at 100 % is sung through (the
+        // website's keys sing legato when they overlap)
+        ...(inPlugin
+          ? [
+              {
+                name: "Phrasing",
+                encoders: [{ label: "Legato", value: legato, min: 0, max: 1, onChange: (v: number) => setLegato(v), format: (v: number) => ({ value: String(Math.round(v * 100)), unit: "%" }) }],
+              },
+              // per note: the vibrato's onset, and the ways of singing switched on below rising from 0
+              {
+                name: "Envelope",
+                encoders: [
+                  { label: "Vib delay", value: env.vibratoDelay, min: -0.08, max: 2, onChange: (v: number) => setEnvelope({ vibratoDelay: v }), format: ms },
+                  { label: "Vib rise", value: env.vibratoRise, min: 0.01, max: 2, onChange: (v: number) => setEnvelope({ vibratoRise: v }), format: ms },
+                  { label: "Style delay", value: env.envDelay, min: 0, max: 2, onChange: (v: number) => setEnvelope({ envDelay: v }), format: ms },
+                  { label: "Style rise", value: env.envRise, min: 0, max: 3, onChange: (v: number) => setEnvelope({ envRise: v }), format: ms },
+                ],
+                footer: (
+                  <div className="env-styles">
+                    {ENV_STYLE_NAMES.map((name, i) => (
+                      <Chip key={name} on={env.envStyles[i]} onClick={() => setEnvStyle(i, !env.envStyles[i])} title={`${name} rises from each new note by the style delay and rise`}>
+                        {name}
+                      </Chip>
+                    ))}
+                  </div>
+                ),
+              },
+            ]
+          : []),
         styleEncoders(source, setSource),
         raspEncoders(source, setSource),
         // the tune's speed and key, from the next time Sing is pressed (the plugin has no tunes: the host plays)

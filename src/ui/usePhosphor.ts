@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
-import { Glow } from "./render/vector.ts";
+import { Glow, ink } from "./render/vector.ts";
+import { CHART, theme } from "./theme.ts";
 import { cssScale, type CanvasFrame } from "./useCanvas.ts";
 
 /**
@@ -38,11 +39,18 @@ export function usePhosphor(draw: (f: CanvasFrame) => void, opts: { sigma?: numb
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalCompositeOperation = "source-over";
         ctx.globalAlpha = 1;
-        ctx.fillStyle = "#000";
+        // a plate draws in ink on chart paper, and ink doesn't glow
+        const plate = theme.plate;
+        ctx.fillStyle = plate ? CHART : "#000";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         cssScale(ctx, w, h);
-        drawRef.current({ ctx, w, h, dpr, dt, now });
-        glow.apply(canvas, ctx, dpr);
+        ink.on = plate;
+        try {
+          drawRef.current({ ctx, w, h, dpr, dt, now });
+        } finally {
+          ink.on = false;
+        }
+        if (!plate) glow.apply(canvas, ctx, dpr);
       }
       raf = requestAnimationFrame(loop);
     };

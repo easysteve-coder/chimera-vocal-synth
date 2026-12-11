@@ -17,10 +17,11 @@ import { V, heat, pressureLevel } from "../colors.ts";
 import { beam, beamPts, chaikin, dot, handle, ink, label, labelWidth, ring, seg, type Pt } from "./vector.ts";
 import { bounds, hatch, shape, spongy, stipple, TISSUE, wash } from "./plate.ts";
 import { buildProfile, Gaze, jawFn, VIEW, wallX, type Profile } from "./profile.ts";
+import { headFormBox, headFormFor, headFormRev } from "./headForm.ts";
 
 /** a plate's lettering (label() inks it) */
 const TEXT_INK = V.blue;
-import { drawReadouts, type Slot } from "./readouts.ts";
+import { drawReadouts, readoutCorner, type ReadoutLayout, type Slot } from "./readouts.ts";
 import { Expression } from "./expression.ts";
 
 export type { Slot } from "./readouts.ts";
@@ -54,6 +55,18 @@ export interface FaceView {
   X(p: Vec): number;
   Y(p: Vec): number;
   readonly pxPerCm: number;
+  /** the word being written in front of the mouth, as a box in CSS px, for the plate's names to keep
+   *  clear of (an overlay calls this each frame it shows one; the next frame's names make room) */
+  keepClear?(box: Box): void;
+  /** the lowest baseline for a word written under the chin (CSS px): above a phone's row of slots */
+  readonly wordFloor?: number;
+}
+
+export interface Box {
+  x0: number;
+  x1: number;
+  y0: number;
+  y1: number;
 }
 
 export interface ViewFlags {
@@ -89,6 +102,7 @@ const ECHO_AGES = [0.09, 0.06, 0.03];
  * around the airway, is the duet page's.)
  */
 const HEAD = { x0: -11.3, x1: VIEW.x1, y0: VIEW.y0, y1: 23.5 };
+type HeadBox = typeof HEAD;
 
 const smoothstep = (a: number, b: number, x: number): number => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -149,12 +163,17 @@ export function puffProfile(f: HumanFrame, k: number, puff: number): ((p: Vec) =
 export class AnatomyRenderer {
   private particles: Particle[] = [];
   private scale = 20;
+  /** the box fitted to the screen: HEAD, or around a measured head (headForm.ts) that's bigger */
+  private box: HeadBox = HEAD;
+  private geoRev = -1;
   private ox = 0;
   private oy = 0;
   private w = 0;
   private h = 0;
   /** a narrow screen (a phone): readouts in a row above the head, slots in a row below it */
   private compact = false;
+  /** the word an overlay wrote last frame (see FaceView.keepClear) */
+  private word: Box | null = null;
   private sparkSeed = 1;
   private geo: Profile | null = null;
   private echoes: Echo[] = [];
@@ -178,6 +197,7 @@ export class AnatomyRenderer {
     // leaving room above and below, where the compact rows ran over the skull.
     this.compact = w < 560;
     const padX = 12, padT = this.compact ? 62 : 10, padB = this.compact ? 92 : 8;
+    const HEAD = this.box;
     this.scale = Math.max(1, Math.min((w - 2 * padX) / (HEAD.x1 - HEAD.x0), (h - padT - padB) / (HEAD.y1 - HEAD.y0)));
     // left-aligned when there is room to spare, so the readouts get the space in front of the face
     const spare = w - 2 * padX - (HEAD.x1 - HEAD.x0) * this.scale;
@@ -210,7 +230,8 @@ export class AnatomyRenderer {
 
   // ------------------------------------------------------------------ geometry
   private geometry(model: VoiceModel, f: HumanFrame, a: HumanArtic): Profile {
-    if (this.geo && this.geo.f === f && this.geo.model === model) return this.geo;
+    if (this.geo && this.geo.f === f && this.geo.model === model && this.geoRev === headFormRev()) return this.geo;
+    this.geoRev = headFormRev();
     return (this.geo = buildProfile(model, f, a));
   }
 
@@ -327,7 +348,17 @@ export class AnatomyRenderer {
    * The parts named as a plate names them, in Latin (Terminologia Anatomica), each on a hairline
    * from its name to the part. Only what the section shows is named.
    */
-  private nameParts(ctx: CanvasRenderingContext2D, model: VoiceModel, G: Profile, f: HumanFrame, a: HumanArtic): void {
+  get wordFloor(): number {
+    // the compact slots start 82 px from the bottom, a long name a line above that; the wide
+    // layout's 2 x 2 slots fill the corner under the chin from slotY down (readouts.ts)
+    return this.compact ? this.h - 82 - 13 - 12 : Math.min(this.h - 14, this.layout().slotY - 6);
+  }
+
+  keepClear(box: Box): void {
+    this.word = box;
+  }
+
+  private nameParts(ctx: CanvasRenderingContext2D, model: VoiceModel, G: Profile, f: HumanFrame, a: HumanArtic, corner: { x0: number; y1: number } | null, word: Box | null): void {
     const k = model.tract.scale;
     const mean = (v: Vec[]): Vec => ({ x: v.reduce((s, p) => s + p.x, 0) / v.length, y: v.reduce((s, p) => s + p.y, 0) / v.length });
     const lips = faceHandles(model, f, a).find((h) => h.id === "lips")!.pos;
@@ -341,6 +372,8 @@ export class AnatomyRenderer {
       ["Lingua", { x: f.tongueCenter.x, y: f.tongueCenter.y - 1.1 * k }],
     ];
     for (const [name, p] of inside) label(ctx, name, this.X(p), this.Y(p) + size * 0.35, { ...o, align: "center" });
+    // a phone's canvas has no room beside the head for the columns (they ran into the slots and calipers)
+    if (this.compact) return;
     // the rest in two columns, behind the neck and in front of the face, each on a hairline to its part
     const behind: [string, Vec][] = [
       ["Palatum molle", f.velum[Math.floor(f.velum.length / 2)]],
@@ -374,19 +407,38 @@ export class AnatomyRenderer {
     const backX = Math.max(widest(behind) + 6, this.X({ x: Math.min(...G.cords[0].map((p) => p.x)), y: 0 }) - 10);
     const faceX = Math.max(...[...G.skinUpper, ...G.skinLower].map((p) => this.X(p))) + 14;
     const frontX = Math.min(faceX, this.w - 6 - widest(front));
-    this.column(ctx, behind, backX, "right", size, o, this.h - size);
-    // the front column stays above the slots under the chin
-    this.column(ctx, front, frontX, "left", size, o, this.compact ? this.h - size : this.Y({ x: 0, y: 2.05 }) - size * 0.8);
+    this.column(ctx, behind, backX, "right", size, o, this.h - size, null, null);
+    // the front column stays above the slots under the chin, below the readouts in the corner, and
+    // above or below a word written in front of the mouth
+    this.column(ctx, front, frontX, "left", size, o, this.Y({ x: 0, y: 2.05 }) - size * 0.8, corner, word);
   }
 
   /** names in a column at x, each at its part's height (pushed apart where they would touch), on a hairline */
-  private column(ctx: CanvasRenderingContext2D, list: [string, Vec][], x: number, align: "left" | "right", size: number, o: { size: number; color: string }, bottom: number): void {
-    const rows = list.map(([name, p]) => ({ name, p, y: this.Y(p) })).sort((u, v) => u.y - v.y);
-    const gap = size * 1.45;
-    for (let i = 1; i < rows.length; i++) rows[i].y = Math.max(rows[i].y, rows[i - 1].y + gap);
-    const over = rows.length ? rows[rows.length - 1].y - bottom : 0;
-    if (over > 0) for (const r of rows) r.y -= over;
-    for (let i = rows.length - 2; i >= 0; i--) rows[i].y = Math.min(rows[i].y, rows[i + 1].y - gap);
+  private column(ctx: CanvasRenderingContext2D, list: [string, Vec][], x: number, align: "left" | "right", size: number, o: { size: number; color: string }, bottom: number, corner: { x0: number; y1: number } | null, word: Box | null): void {
+    // each name's room: below the readouts' corner if it would reach into it, and above or below
+    // the word if it would cross it (by the side its part is on). y is the baseline.
+    const rows = list
+      .map(([name, p]) => {
+        const x0 = align === "left" ? x : x - labelWidth(ctx, name, o), x1 = align === "left" ? x + labelWidth(ctx, name, o) : x;
+        let top = corner && x1 > corner.x0 - 6 ? corner.y1 + size * 1.2 : -Infinity, cap = Infinity;
+        const want = this.Y(p);
+        if (word && x1 > word.x0 - 6 && x0 < word.x1 + 6) {
+          if (want < (word.y0 + word.y1) / 2) cap = word.y0 - size * 0.4;
+          else top = Math.max(top, word.y1 + size * 1.1);
+        }
+        return { name, p, y: Math.min(cap, Math.max(want, top)), top, cap };
+      })
+      .sort((u, v) => u.y - v.y);
+    const want = rows.map((r) => r.y);
+    // spread as far as the room allows: closer together where the corner, the word and the bottom squeeze them
+    for (let gap = size * 1.45; gap >= size * 1.05; gap -= size * 0.1) {
+      rows.forEach((r, i) => (r.y = want[i]));
+      for (let i = 1; i < rows.length; i++) rows[i].y = Math.max(rows[i].y, rows[i - 1].y + gap);
+      const n = rows.length - 1;
+      if (n >= 0) rows[n].y = Math.min(rows[n].y, bottom, rows[n].cap);
+      for (let i = n - 1; i >= 0; i--) rows[i].y = Math.min(rows[i].y, rows[i + 1].y - gap, rows[i].cap);
+      if (rows.every((r, i) => r.y >= r.top && r.y <= r.cap && (i === 0 || r.y - rows[i - 1].y >= gap - 0.01))) break;
+    }
     for (const r of rows) {
       const px = this.X(r.p), py = this.Y(r.p);
       const end = align === "right" ? x + 3 : x - 3;
@@ -407,6 +459,13 @@ export class AnatomyRenderer {
     opts: { hover: HandleId | null; drag: HandleId | null; dt: number; formants: number[]; slots: Slot[]; info: string[] },
   ): void {
     this.clock += opts.dt;
+    const form = headFormFor(model);
+    const fb = form ? headFormBox(form) : null;
+    const box = fb ? { x0: Math.min(HEAD.x0, fb.x0 - 0.6), x1: Math.max(HEAD.x1, fb.x1 + 0.6), y0: Math.min(HEAD.y0, fb.y0 - 0.3), y1: Math.max(HEAD.y1, fb.y1 + 0.6) } : HEAD;
+    if (box.x0 !== this.box.x0 || box.x1 !== this.box.x1 || box.y0 !== this.box.y0 || box.y1 !== this.box.y1) {
+      this.box = box;
+      this.resize(this.w, this.h);
+    }
     const G = this.geometry(model, f, a);
     const pts = (v: Vec[]) => v.map((p) => this.P(p));
     const line = (v: Vec[], color: string, w: number, o: { alpha?: number; hot?: boolean; close?: boolean; dash?: number[] } = {}) => beamPts(ctx, pts(v), color, w, o);
@@ -498,7 +557,9 @@ export class AnatomyRenderer {
     beamPts(ctx, soft(f.velum, 3), V.white, 1.25, { alpha: 0.92 });
 
     if (tele) this.drawTurbulence(ctx, model, f, tele);
-    if (ink.on && view.calipers) this.nameParts(ctx, model, G, f, a);
+    const word = this.word;
+    this.word = null;
+    if (ink.on && view.calipers) this.nameParts(ctx, model, G, f, a, readoutCorner(ctx, this.layout(), opts.formants, opts.info), word);
     if (view.calipers) this.drawCalipers(ctx, f);
     this.drawHandles(ctx, model, f, a, opts.hover, opts.drag);
     this.drawReadouts(ctx, opts.formants, opts.info, opts.slots);
@@ -652,6 +713,10 @@ export class AnatomyRenderer {
 
   private drawReadouts(ctx: CanvasRenderingContext2D, formants: number[], info: string[], slots: Slot[]): void {
     // the slots sit in the empty space under the chin and in front of the neck
-    drawReadouts(ctx, { w: this.w, h: this.h, compact: this.compact, slotX: this.X({ x: 3.35, y: 0 }), slotY: this.Y({ x: 0, y: 2.05 }) }, formants, info, slots);
+    drawReadouts(ctx, this.layout(), formants, info, slots);
+  }
+
+  private layout(): ReadoutLayout {
+    return { w: this.w, h: this.h, compact: this.compact, slotX: this.X({ x: 3.35, y: 0 }), slotY: this.Y({ x: 0, y: 2.05 }) };
   }
 }

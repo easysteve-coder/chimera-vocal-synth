@@ -29,8 +29,10 @@ export function Stroboscope() {
     const a = area ? area[idx] : 0;
 
     // endoscope view: anterior at the top
-    const R = Math.max(20, Math.min(h * 0.4, w * 0.2));
-    const cx = R + 14, cy = h / 2 + 4;
+    // room above the circle for its "FRONT" label (a plate's book face stands taller)
+    const cy = h / 2 + 4;
+    const R = Math.max(20, Math.min(h * 0.4, w * 0.2, cy - 24));
+    const cx = R + 14;
     ring(ctx, cx, cy, R, V.blue, 1.3);
     ring(ctx, cx, cy, R + 5, V.blueDim, 0.8, { alpha: 0.8 });
     const len = R * 1.22;

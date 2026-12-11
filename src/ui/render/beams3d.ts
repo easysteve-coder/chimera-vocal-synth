@@ -14,6 +14,7 @@ import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { core } from "../colors.ts";
+import { inked } from "./vector.ts";
 
 /** line widths (CSS px) the batches draw at; a beam takes the nearest */
 const WIDTHS = [0.6, 0.85, 1.05, 1.3, 1.6, 2.1, 2.6, 3.2];
@@ -131,6 +132,10 @@ export class Beams {
   /** lines fade out going down to height `y` and vanish below it, over `band` (body cm): a head
    *  whose neck gives way to a body drawn under it */
   fade: { y: number; band: number } | null = null;
+  /** ink on paper (an old anatomy plate): lines in their inks, laid dark over a white ground by
+   *  minimum (the plate's twin of the beams' maximum), a dimmer line a paler one; the view clears
+   *  to white and multiplies the picture onto its paper. Set with `setPlate`. */
+  private plate = false;
 
   constructor() {
     this.batches = WIDTHS.map((w) => {
@@ -142,6 +147,32 @@ export class Beams {
       this.group.add(b.mesh);
       return b;
     });
+  }
+
+  /** Beams (false) or ink (true). */
+  setPlate(on: boolean): void {
+    if (on === this.plate) return;
+    this.plate = on;
+    for (const b of this.batches) {
+      b.material.blendEquation = on ? THREE.MinEquation : THREE.MaxEquation;
+      b.material.needsUpdate = true;
+    }
+  }
+
+  /** Hidden behind surfaces (true: the lines are depth-tested against what the scene has drawn
+   *  solid) or seen through everything (false: the wireframe). */
+  setDepth(on: boolean): void {
+    for (const b of this.batches) b.material.depthTest = on;
+  }
+
+  /** Planes the lines are cut at (null: none). */
+  setClip(planes: THREE.Plane[] | null): void {
+    for (const b of this.batches) {
+      if ((b.material.clippingPlanes === null) !== (planes === null)) {
+        b.material.clippingPlanes = planes;
+        b.material.needsUpdate = true;
+      }
+    }
   }
 
   /** the canvas size in CSS px (the fat lines' widths are in CSS px) */
@@ -167,8 +198,9 @@ export class Beams {
   line(a: ArrayLike<number>, n: number, color: string, width: number, o: Beam3Opts = {}): void {
     if (n < 2) return;
     const al = o.alpha ?? 1;
-    this.strokes(a, n, rgb(color), al, this.batch(width), o.close ?? false);
-    if (o.hot) this.strokes(a, n, rgb(core(color)), al, this.batch(width * 0.42), o.close ?? false);
+    // a pen line has no glowing core
+    this.strokes(a, n, rgb(this.plate ? inked(color) : color), al, this.batch(width), o.close ?? false);
+    if (o.hot && !this.plate) this.strokes(a, n, rgb(core(color)), al, this.batch(width * 0.42), o.close ?? false);
   }
 
   poly(p: Poly, color: string, width: number, o: Beam3Opts = {}): void {
@@ -177,32 +209,31 @@ export class Beams {
 
   /** one segment */
   seg(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, color: string, width: number, alpha = 1): void {
-    const [r, g, b] = rgb(color);
-    this.put(this.batch(width), x0, y0, z0, x1, y1, z1, r * alpha, g * alpha, b * alpha);
+    const [r, g, b] = rgb(this.plate ? inked(color) : color);
+    this.put(this.batch(width), x0, y0, z0, x1, y1, z1, r, g, b, alpha);
   }
 
   /** a segment, at the gain and through the fade */
-  private put(bt: Batch, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, r: number, g: number, b: number): void {
-    let m = this.gain;
+  private put(bt: Batch, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, r: number, g: number, b: number, al: number): void {
+    let m = this.gain * al;
     if (this.fade) {
       const t = Math.min(1, Math.max(0, ((y0 + y1) / 2 - this.fade.y) / this.fade.band));
       if (t <= 0) return;
       m *= t * t * (3 - 2 * t);
     }
-    bt.seg(x0, y0, z0, x1, y1, z1, r * m, g * m, b * m);
+    // a beam dims toward black; ink thins toward the paper's white
+    if (this.plate) bt.seg(x0, y0, z0, x1, y1, z1, 1 - (1 - r) * m, 1 - (1 - g) * m, 1 - (1 - b) * m);
+    else bt.seg(x0, y0, z0, x1, y1, z1, r * m, g * m, b * m);
   }
 
   private strokes(a: ArrayLike<number>, n: number, [r, g, b]: [number, number, number], al: number, bt: Batch, close: boolean): void {
-    r *= al;
-    g *= al;
-    b *= al;
     for (let i = 0; i < n - 1; i++) {
       const j = 3 * i;
-      this.put(bt, a[j], a[j + 1], a[j + 2], a[j + 3], a[j + 4], a[j + 5], r, g, b);
+      this.put(bt, a[j], a[j + 1], a[j + 2], a[j + 3], a[j + 4], a[j + 5], r, g, b, al);
     }
     if (close) {
       const j = 3 * (n - 1);
-      this.put(bt, a[j], a[j + 1], a[j + 2], a[0], a[1], a[2], r, g, b);
+      this.put(bt, a[j], a[j + 1], a[j + 2], a[0], a[1], a[2], r, g, b, al);
     }
   }
 

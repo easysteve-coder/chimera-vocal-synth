@@ -16,6 +16,7 @@
  * camera, which looks at the side view the 2D screen shows), glottis at the origin.
  */
 import * as THREE from "three";
+import { dropDefaultHeads, headFormFor, headFormRev, headFormWorn, refuseWornForm, rowAt, warpOf, type HeadRings } from "./headForm.ts";
 import type { HumanArtic, HumanFrame } from "../../wasm/types.ts";
 import { NEUTRAL } from "../../wasm/engine.ts";
 import type { TelemetryMessage } from "../../worklet/protocol.ts";
@@ -24,7 +25,9 @@ import { V, heat, pressureLevel } from "../colors.ts";
 import { catmullRom, rotateAbout, type Vec } from "./geom.ts";
 import { chaikin, type Pt } from "./vector.ts";
 import { Beams, Poly } from "./beams3d.ts";
+import { LIP_COLORS, MeshData, surfaceLights, surfaceMaterial, type SurfacePart } from "./surfaces3d.ts";
 import { ATLAS_Y, BODY_D, bodyPoint, buildProfile, CANAL, CORD, DENS_W, Gaze, jawAngle, spineOf } from "./profile.ts";
+import { presetOf } from "../body.ts";
 import { faceHandles, type FaceView, type ViewFlags } from "./anatomy.ts";
 import { Expression } from "./expression.ts";
 
@@ -72,12 +75,15 @@ const UPPER_TEETH = [[0.85, 1.05, 0.7], [0.68, 0.95, 0.65], [0.78, 1.1, 0.8], [0
 const LOWER_TEETH = [[0.54, 0.9, 0.6], [0.6, 0.92, 0.62], [0.7, 1.0, 0.75], [0.7, 0.85, 0.8], [0.72, 0.8, 0.85], [1.1, 0.72, 1.05], [1.05, 0.7, 1.0]] as const;
 /** the lips' patch reaches this far to each side (template cm), past the widest mouth */
 const LIP_HALF = 3.0;
+/** a measured head's eyes are brought forward until this much of the eyeball's 1.05 cm radius lies
+ *  behind the skin's surface (a display choice: at its CT depth, under the lids, the eye hardly shows) */
+const EYE_SHOWS = 0.8;
 /** superellipse exponent of the back half of a cross-section */
 const PB = 2.2;
 
 /** a head (or brain) cross-section at one height: front and back on the midline, the bare front
  *  beside the midline feature, half-width, where it is widest, the feature's size and width, and
- *  the superellipse exponent of the front half (the back half uses PB) */
+ *  the superellipse exponent of the front half (the back half pb, the template's PB) */
 interface Section {
   F: number;
   Bk: number;
@@ -87,12 +93,95 @@ interface Section {
   E: number;
   wf: number;
   pf: number;
+  pb: number;
+  /** a measured head's section (headForm.ts version 2): its half-ring as x, z pairs from the back's
+   *  midline round to the front's, evenly by angle about x = cx; the superellipse's numbers above are
+   *  then only its extent (F, Bk, W, xw) */
+  ring?: Float32Array;
+  /** the same over the mouth without the lips (the lips' patch lies on it) */
+  bare?: Float32Array;
+  cx?: number;
+}
+
+/** x of a measured half-ring's front part at lateral z (the frontmost where it crosses z twice) */
+function ringFrontX(r: Float32Array, z: number): number {
+  const n = r.length / 2;
+  let iw = 0;
+  for (let i = 1; i < n; i++) if (r[2 * i + 1] > r[2 * iw + 1]) iw = i;
+  if (z >= r[2 * iw + 1]) return r[2 * iw];
+  let best = -Infinity;
+  for (let i = iw; i < n - 1; i++) {
+    const z0 = r[2 * i + 1], z1 = r[2 * i + 3];
+    if ((z0 - z) * (z1 - z) > 0 || z0 === z1) continue;
+    const u = (z - z0) / (z1 - z0);
+    best = Math.max(best, r[2 * i] + u * (r[2 * i + 2] - r[2 * i]));
+  }
+  return Number.isFinite(best) ? best : r[2 * (n - 1)];
+}
+
+/** a measured half-ring's point at angle phi about its centre (0: the back's midline, pi: the front's) */
+function ringAt(r: Float32Array, phi: number): [number, number] {
+  const n = r.length / 2, u = (Math.max(0, Math.min(Math.PI, phi)) / Math.PI) * (n - 1), i = Math.min(n - 2, Math.floor(u)), t = u - i;
+  return [r[2 * i] + t * (r[2 * i + 2] - r[2 * i]), r[2 * i + 1] + t * (r[2 * i + 3] - r[2 * i + 1])];
+}
+
+/** a section drawn in by t all round (the skull under the scalp) */
+function insetSection(sec: Section, t: number): Section {
+  if (!sec.ring) return { ...sec, F: sec.F - t, Bk: sec.Bk + t, Fs: sec.Fs - t, W: sec.W - t, E: 0 };
+  const cx = sec.cx ?? (sec.F + sec.Bk) / 2, r = sec.ring, o = new Float32Array(r.length);
+  for (let i = 0; i < r.length / 2; i++) {
+    const dx = r[2 * i] - cx, dz = r[2 * i + 1], d = Math.hypot(dx, dz) || 1, k = Math.max(0.05, d - t) / d;
+    o[2 * i] = cx + dx * k;
+    o[2 * i + 1] = dz * k;
+  }
+  return measured(o, undefined, cx);
+}
+
+/** a section from a measured half-ring: its extent read off the ring */
+function measured(ring: Float32Array, bare: Float32Array | undefined, cx: number): Section {
+  const n = ring.length / 2;
+  let iw = 0;
+  for (let i = 1; i < n; i++) if (ring[2 * i + 1] > ring[2 * iw + 1]) iw = i;
+  const F = ring[2 * (n - 1)], Bk = ring[0];
+  return { F, Bk, Fs: F, W: ring[2 * iw + 1], xw: ring[2 * iw], E: 0, wf: 1, pf: 2.2, pb: 2.2, ring, bare, cx };
+}
+
+/** a measured head's sections by height (headForm.ts version 2), as half-rings of x, z pairs */
+function ringTable(rg: HeadRings): { at: (y: number) => Section } {
+  const na = rg.r[0].length, phi = (j: number) => (j / (na - 1)) * Math.PI;
+  const toXZ = (r: number[]) => {
+    const o = new Float32Array(2 * na);
+    for (let j = 0; j < na; j++) {
+      o[2 * j] = rg.cx - r[j] * Math.cos(phi(j));
+      o[2 * j + 1] = r[j] * Math.sin(phi(j));
+    }
+    return o;
+  };
+  const rows = rg.r.map(toXZ);
+  const bare = rg.r.map((_, i) => {
+    const key = Object.keys(rg.bare).find((k) => Math.abs(Number(k) - (rg.y0 + i * rg.dy)) < rg.dy / 4);
+    return key ? toXZ(rg.bare[key]) : undefined;
+  });
+  const lerp = (a: Float32Array, b: Float32Array, t: number) => {
+    const o = new Float32Array(a.length);
+    for (let i = 0; i < a.length; i++) o[i] = a[i] + (b[i] - a[i]) * t;
+    return o;
+  };
+  return {
+    at: (y: number) => {
+      const u = Math.max(0, Math.min(rows.length - 1.0001, (y - rg.y0) / rg.dy)), i = Math.floor(u), t = u - i;
+      // (a row without its own lip-free base lends its ring, so the base doesn't jump at the band's ends)
+      const ba = bare[i], bb = bare[i + 1];
+      return measured(lerp(rows[i], rows[i + 1], t), ba || bb ? lerp(ba ?? rows[i], bb ?? rows[i + 1], t) : undefined, rg.cx);
+    },
+  };
 }
 
 const bump = (u: number) => (Math.abs(u) < 1 ? (1 - u * u) ** 2 : 0);
 
 /** x of the front surface at lateral z (without the midline feature when bare) */
 function frontX(s: Section, z: number, bare = false): number {
+  if (s.ring) return ringFrontX(bare && s.bare ? s.bare : s.ring, Math.abs(z));
   const u = Math.min(1, Math.abs(z) / s.W);
   const c = Math.pow(1 - Math.pow(u, s.pf), 1 / s.pf);
   return s.xw + (s.Fs - s.xw) * c + (bare ? 0 : s.E * bump(z / s.wf));
@@ -100,19 +189,33 @@ function frontX(s: Section, z: number, bare = false): number {
 
 /** half-width of the surface at x (for things on the side of the head) */
 function sideZ(s: Section, x: number): number {
+  if (s.ring) {
+    const r = s.ring;
+    let best = 0;
+    for (let i = 0; i < r.length / 2 - 1; i++) {
+      const x0 = r[2 * i], x1 = r[2 * i + 2];
+      if ((x0 - x) * (x1 - x) > 0 || x0 === x1) continue;
+      best = Math.max(best, r[2 * i + 1] + ((x - x0) / (x1 - x0)) * (r[2 * i + 3] - r[2 * i + 1]));
+    }
+    return best;
+  }
   const front = x > s.xw;
   const c = front ? (x - s.xw) / Math.max(1e-6, s.Fs - s.xw) : (s.xw - x) / Math.max(1e-6, s.xw - s.Bk);
-  const p = front ? s.pf : PB;
+  const p = front ? s.pf : s.pb;
   return s.W * Math.pow(Math.max(0, 1 - Math.pow(Math.min(1, c), p)), 1 / p);
 }
 
 /** one side of a cross-section, from the back (z = 0) round to the front (z = 0), as x, z pairs */
 function halfRing(s: Section, zf: number, out: number[]): void {
   out.length = 0;
+  if (s.ring) {
+    for (let i = 0; i < s.ring.length; i++) out.push(s.ring[i]);
+    return;
+  }
   const NB = 12, NF = 10, NP = 16;
   for (let i = 0; i < NB; i++) {
     const th = Math.PI - (i / NB) * (Math.PI / 2);
-    out.push(s.xw - (s.xw - s.Bk) * Math.pow(Math.abs(Math.cos(th)), 2 / PB), s.W * Math.pow(Math.sin(th), 2 / PB));
+    out.push(s.xw - (s.xw - s.Bk) * Math.pow(Math.abs(Math.cos(th)), 2 / s.pb), s.W * Math.pow(Math.sin(th), 2 / s.pb));
   }
   const thf = Math.asin(Math.min(1, Math.pow(zf / s.W, s.pf / 2)));
   for (let i = 0; i < NF; i++) {
@@ -160,7 +263,15 @@ class Shape {
     const a = this.rows[i], b = this.rows[i + 1];
     if (!a || !b) return a ?? b;
     const t = u - i, l = (p: number, q: number) => p + (q - p) * t;
-    return { F: l(a.F, b.F), Bk: l(a.Bk, b.Bk), Fs: l(a.Fs, b.Fs), W: l(a.W, b.W), xw: l(a.xw, b.xw), E: l(a.E, b.E), wf: l(a.wf, b.wf), pf: l(a.pf, b.pf) };
+    if (a.ring && b.ring) {
+      const mix = (p: Float32Array, q: Float32Array) => {
+        const o = new Float32Array(p.length);
+        for (let j = 0; j < p.length; j++) o[j] = p[j] + (q[j] - p[j]) * t;
+        return o;
+      };
+      return measured(mix(a.ring, b.ring), a.bare || b.bare ? mix(a.bare ?? a.ring, b.bare ?? b.ring) : undefined, a.cx ?? 0);
+    }
+    return { F: l(a.F, b.F), Bk: l(a.Bk, b.Bk), Fs: l(a.Fs, b.Fs), W: l(a.W, b.W), xw: l(a.xw, b.xw), E: l(a.E, b.E), wf: l(a.wf, b.wf), pf: l(a.pf, b.pf), pb: l(a.pb, b.pb) };
   }
 }
 
@@ -224,6 +335,16 @@ interface Rest {
   chin: Float32Array;
   eyes: V3[];
   eyeR: number;
+  /** the parts as surfaces (see surfaces3d.ts), the outer shells cut to their far half or whole */
+  surfaces: (cut: boolean) => SurfaceSet;
+}
+
+/** The head's surfaces, as built for one body: fixed to the skull, carried by the jaw, and the skin
+ *  (its rest positions, and how much of the jaw's turn and the cheeks' puff each vertex takes). */
+interface SurfaceSet {
+  fixed: [SurfacePart, MeshData][];
+  jaw: [SurfacePart, MeshData][];
+  skin: { data: MeshData; rest: Float32Array; w: Float32Array; c: Float32Array };
 }
 
 /** how much of the jaw's rotation a point of the face's skin follows (rest pose, body cm) */
@@ -232,9 +353,16 @@ function jawWeight(k: number, ph: number, x: number, y: number): number {
   const Y = Yb >= 7 ? Yb : 7 - (7 - Yb) / ph;
   const wv = 1 - smooth(7.6, 9.1, Y); // the cheek above the mouth's corners stays with the skull
   const yb = interp(JAW_BORDER, X);
-  const wl = smooth(yb - 1.5, yb + 0.15, Y); // the neck below the jaw stays
+  // The neck below the jaw stays, and so do the ear and the back of the neck behind the ramus.
+  // Wide open, the jaw's angle swings back and down by over a centimetre: the skin between it and
+  // what stays takes the stretch over ~5 cm there, or the turned edge runs over the skin that stays
+  // and folds under it. Under the chin the band narrows to ~2.5 cm, so the throat stays in front
+  // of the larynx. All of the jaw's turn reaches a little past the bone's border at the angle, or
+  // the bone shows through.
+  const front = smooth(0.5, 2.5, X);
+  const wl = smooth(yb - 5.3 + 2.8 * front, yb - 0.3 + 0.45 * front, Y);
   const xr = interp(RAMUS_BACK, Y);
-  const wb = smooth(xr - 0.7, xr + 0.9, X); // and behind the ramus, the ear and the back of the neck
+  const wb = smooth(xr - 5, xr - 0.3, X);
   return wv * wl * wb;
 }
 
@@ -325,12 +453,18 @@ function buildRest(model: VoiceModel): Rest {
   const frame = model.frame(artic);
   const prof = buildProfile(model, frame, artic);
   const skin = [...prof.skinLower, ...prof.skinUpper];
+  // a measured head's proportions (headForm.ts: the adult male's, in body cm) or the template's
+  const form = headFormFor(model);
+  const measuredRows = form?.rings ? ringTable(form.rings) : null;
   const head = new Shape(skin, 0.08 * k, (y, F, Bk) => {
+    if (measuredRows) return measuredRows.at(y);
     const Y = unBy(y);
-    const plane = Y >= 3.4 && Y <= 16.1 ? interp(PLANE, Y) * k : Infinity;
+    const plane = form ? (Y >= form.plane[0][0] && Y <= form.plane[form.plane.length - 1][0] ? rowAt(form.plane, Y) : Infinity) : Y >= 3.4 && Y <= 16.1 ? interp(PLANE, Y) * k : Infinity;
     const Fs = Math.min(F, plane);
-    const pf = 2.2 + 0.4 * smooth(2.5, 3.5, Y) * (1 - smooth(17, 18.5, Y));
-    return { F, Bk, Fs, W: interp(WIDTH, Y) * k, xw: Bk + (Fs - Bk) * interp(WIDEST, Y), E: F - Fs, wf: interp(FEATURE, Y) * k, pf };
+    const pf = form ? rowAt(form.pf, Y) : 2.2 + 0.4 * smooth(2.5, 3.5, Y) * (1 - smooth(17, 18.5, Y));
+    const W = form ? rowAt(form.width, Y) : interp(WIDTH, Y) * k;
+    const widest = form ? rowAt(form.widest, Y) : interp(WIDEST, Y);
+    return { F, Bk, Fs, W, xw: Bk + (Fs - Bk) * widest, E: F - Fs, wf: interp(FEATURE, Y) * k, pf, pb: form ? rowAt(form.pb, Y) : PB };
   });
   const condyle = P(-2.5, 10.5);
   const lipTop = frame.upperLip[frame.upperLip.length - 1].y;
@@ -388,7 +522,10 @@ function buildRest(model: VoiceModel): Rest {
       for (let y = head.y0 + 0.1 * k; y <= head.y1; y += vstep) {
         const s = head.at(y);
         if (!s || s.W < 0.2 * k) continue;
-        pts.push(s.xw - (s.xw - s.Bk) * Math.pow(Math.abs(Math.cos(th)), 2 / PB), y, side * s.W * Math.pow(Math.sin(th), 2 / PB));
+        if (s.ring) {
+          const [x, z] = ringAt(s.ring, Math.PI - th);
+          pts.push(x, y, side * z);
+        } else pts.push(s.xw - (s.xw - s.Bk) * Math.pow(Math.abs(Math.cos(th)), 2 / s.pb), y, side * s.W * Math.pow(Math.sin(th), 2 / s.pb));
         keep.push(true);
       }
       addShell(pts, keep, false);
@@ -403,8 +540,15 @@ function buildRest(model: VoiceModel): Rest {
     into.push({ lines: L.lines, color, width, alpha, hot, kind });
   };
   /** a template outline on the side of the head, standing out from it by `off` (body cm) */
+  // a measured head carries the template's ears (and what else sits on the skull) by its warp
+  const warp = form ? warpOf(form) : null;
+  const onHead = (x: number, y: number): Vec => {
+    if (!warp) return B(x, y);
+    const [X, Y] = warp(x, y);
+    return { x: X, y: Y };
+  };
   const onSide = (L: Lines, pts: [number, number][], off: (i: number, n: number) => number, side: number) => {
-    const curve = catmullRom(pts.map(([x, y]) => B(x, y)), 4);
+    const curve = catmullRom(pts.map(([x, y]) => onHead(x, y)), 4);
     curve.forEach((p, i) => {
       const s = head.at(p.y);
       L.p(p.x, p.y, side * ((s ? sideZ(s, p.x) : 0) + off(i, curve.length)));
@@ -423,8 +567,8 @@ function buildRest(model: VoiceModel): Rest {
       onSide(L, concha, () => 0.12 * k, side);
     }
   }, false, "outer");
-  // ---- the nose's sides and wings, so it reads from the front
-  group(fixed, V.blueMid, 1.0, 0.8, (L) => {
+  // ---- the nose's sides and wings, so it reads from the front (a measured nose shows its own)
+  if (!measuredRows) group(fixed, V.blueMid, 1.0, 0.8, (L) => {
     for (const side of [1, -1]) {
       for (let Y = 14.6; Y >= 11.3; Y -= 0.15) {
         const y = By(Y), s = head.at(y);
@@ -439,19 +583,24 @@ function buildRest(model: VoiceModel): Rest {
     }
   }, false, "feature");
   // ---- nostrils, under the tip of the nose
-  group(fixed, V.blueMid, 1.0, 0.9, (L) => {
+  if (!measuredRows) group(fixed, V.blueMid, 1.0, 0.9, (L) => {
     for (const side of [1, -1]) L.ellipse([8.05 * k, By(10.98), side * 0.62 * k], [0.42 * k, 0.04 * k, 0], [0, 0, 0.26 * k], 16);
   }, false, "feature");
 
   // ---- brain: rings and meridians over the 2D outline, the skull and its base stay on the midline
-  const brain = new Shape(prof.brain, 0.08 * k, (y, F, Bk) => ({ F, Bk, Fs: F, W: interp(BRAIN_WIDTH, unBy(y)) * k, xw: Bk + (F - Bk) * 0.48, E: 0, wf: 1, pf: 2.3 }));
+  // (inside a measured head no wider than its skull: the skin's half-width less scalp and bone)
+  const brainW = (y: number) => {
+    const w = interp(BRAIN_WIDTH, unBy(y)) * k, s = measuredRows ? head.at(y) : null;
+    return s ? Math.min(w, Math.max(0.3 * k, s.W - 1.1 * k)) : w;
+  };
+  const brain = new Shape(prof.brain, 0.08 * k, (y, F, Bk) => ({ F, Bk, Fs: F, W: brainW(y), xw: Bk + (F - Bk) * 0.48, E: 0, wf: 1, pf: 2.3, pb: PB }));
   group(fixed, V.blueMid, 0.85, 0.32, (L) => {
     for (let y = brain.y0 + 0.6 * k; y < brain.y1 - 0.15 * k; y += 1.5 * k) {
       const s = brain.at(y);
       if (!s) continue;
       for (let i = 0; i <= 48; i++) {
         const th = (i / 48) * Math.PI * 2, c = Math.cos(th), sn = Math.sin(th);
-        const p = c >= 0 ? s.pf : PB;
+        const p = c >= 0 ? s.pf : s.pb;
         const x = c >= 0 ? s.xw + (s.Fs - s.xw) * Math.pow(c, 2 / p) : s.xw - (s.xw - s.Bk) * Math.pow(-c, 2 / p);
         L.p(x, y, Math.sign(sn) * s.W * Math.pow(Math.abs(sn), 2 / p));
       }
@@ -463,7 +612,7 @@ function buildRest(model: VoiceModel): Rest {
           const s = brain.at(y);
           if (!s) continue;
           const c = Math.cos(th), sn = Math.sin(th);
-          const p = c >= 0 ? s.pf : PB;
+          const p = c >= 0 ? s.pf : s.pb;
           const x = c >= 0 ? s.xw + (s.Fs - s.xw) * Math.pow(c, 2 / p) : s.xw - (s.xw - s.Bk) * Math.pow(-c, 2 / p);
           L.p(x, y, side * s.W * Math.pow(sn, 2 / p));
         }
@@ -535,7 +684,7 @@ function buildRest(model: VoiceModel): Rest {
     }
     return { pts, cum: cumulative(pts) };
   };
-  const teeth = (L: Lines, front: number, depth: number, halfW: number, spec: readonly (readonly [number, number, number])[], occ: (u: number) => number, dir: 1 | -1) => {
+  const teeth = (L: Lines, front: number, depth: number, halfW: number, spec: readonly (readonly [number, number, number])[], occ: (u: number) => number, dir: 1 | -1, M?: MeshData, far = false) => {
     const a = arch(front, depth, halfW);
     const len = a.cum[a.cum.length - 1];
     const total = spec.reduce((s, q) => s + q[0], 0);
@@ -557,8 +706,11 @@ function buildRest(model: VoiceModel): Rest {
         const y0 = occ(c.y / halfW);
         const P3 = (u: number, v: number, inward = 0): V3 => [c.x + tx * u - nx * inward, y0 + dir * v, side * (c.y + tz * u - nz * inward)];
         // the face towards the lips and cheeks: flat biting edge, narrowing to the gum
-        for (const [u, v] of [[-0.5, 0], [-0.5, 0.55], [-0.38, 1], [0, 1.08], [0.38, 1], [0.5, 0.55], [0.5, 0]] as const) L.p(...P3(u * w, v * h));
+        const face = ([[-0.5, 0], [-0.5, 0.55], [-0.38, 1], [0, 1.08], [0.38, 1], [0.5, 0.55], [0.5, 0]] as const).map(([u, v]) => P3(u * w, v * h));
+        for (const q of face) L.p(...q);
         L.end(true);
+        // as a solid: the face pushed inward by the tooth's thickness
+        if (!(far && side > 0)) M?.prism(face, [-nx, 0, -side * nz], th);
         // the biting surface
         for (const [u, v] of [[-0.45, 0.1], [0.45, 0.1], [0.45, 0.9], [-0.45, 0.9]] as const) L.p(...P3(u * w, 0, v * th));
         L.end(true);
@@ -586,7 +738,9 @@ function buildRest(model: VoiceModel): Rest {
   // ---- the mandible (rest pose; the jaw turns it about the condyles)
   const M = (x: number, y: number, z: number): V3 => {
     const p = P(x, y);
-    return [p.x, p.y, z * k];
+    // kept under the skin (a measured or default head can be narrower at the jaw's angle than the template's mandible)
+    const s = head.at(p.y), zMax = s ? sideZ(s, p.x) - 0.45 * k : Infinity;
+    return [p.x, p.y, zMax > 0 && Math.abs(z * k) > zMax ? Math.sign(z) * zMax : z * k];
   };
   /** a smooth curve through mandible landmarks (template x, y and z) */
   const mline = (L: Lines, pts: [number, number, number][], side: number) => {
@@ -627,9 +781,192 @@ function buildRest(model: VoiceModel): Rest {
   group(jaw, V.blue, 1.0, 0.8, (L) => teeth(L, loFront, loDepth, loHalf, LOWER_TEETH, (u) => (7.75 + 0.45 * Math.pow(u, 1.5)) * k, -1));
 
   // eyes: the 2D view draws one on the midline; here they sit either side of the nose
-  const eyeC = B(6.15, 15.35);
+  // (a measured head's eye at the form's height, sunk into its own cheek's surface 0.9 cm, a little
+  // less than the template's 1.0: a broad face closes round the eye sooner)
+  // (a measured head's from its CT, where they are; showing at least as far as the template's do)
+  const eyeZ = form?.eyeZ ?? 3.15 * k;
+  const eyeQ = form ? head.at(form.eye[1] - 0.05) : null;
+  const eyeC = form && eyeQ ? { x: form.eyeZ ? Math.max(form.eye[0], frontX(eyeQ, eyeZ, true) - EYE_SHOWS * k) : frontX(eyeQ, 3.15 * k, true) - 0.9, y: form.eye[1] - (form.eyeZ ? 0 : 0.05) } : B(6.15, 15.35);
   const center = new THREE.Vector3(0.3 * k, (head.y0 + head.y1) / 2, 0);
-  return { model, head, condyle, lipHalf, lipTop, lipBottom, center, shell, fixed, jaw, chin, eyes: [[eyeC.x, eyeC.y, 3.15 * k], [eyeC.x, eyeC.y, -3.15 * k]], eyeR: 1.05 * k };
+  const eyes: V3[] = [[eyeC.x, eyeC.y, eyeZ], [eyeC.x, eyeC.y, -eyeZ]], eyeR = 1.05 * k;
+
+  // ---- the same parts as surfaces
+  /** a curve through mandible landmarks, as points */
+  const mpts = (pts: [number, number, number][], side: number): V3[] => {
+    const L = new Lines();
+    mline(L, pts, side);
+    const l = L.lines[0], out: V3[] = [];
+    for (let i = 0; i < l.length; i += 3) out.push([l[i], l[i + 1], l[i + 2]]);
+    return out;
+  };
+  /** n points evenly along a polyline */
+  const even = (p: V3[], n: number): V3[] => {
+    const cum = [0];
+    for (let i = 1; i < p.length; i++) cum.push(cum[i - 1] + Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1], p[i][2] - p[i - 1][2]));
+    const len = cum[cum.length - 1], out: V3[] = [];
+    let j = 0;
+    for (let i = 0; i < n; i++) {
+      const s = (len * i) / (n - 1);
+      while (j < p.length - 2 && cum[j + 1] < s) j++;
+      const t = (s - cum[j]) / Math.max(1e-9, cum[j + 1] - cum[j]);
+      out.push([p[j][0] + (p[j + 1][0] - p[j][0]) * t, p[j][1] + (p[j + 1][1] - p[j][1]) * t, p[j][2] + (p[j + 1][2] - p[j][2]) * t]);
+    }
+    return out;
+  };
+  const surfaces = (cut: boolean): SurfaceSet => {
+    const ringOf = (sec: Section, zf: number): number[] => {
+      halfRing(sec, zf, half);
+      const n = half.length / 2, pts: number[] = [];
+      if (cut) {
+        // the far half only: back to front at z ≤ 0
+        for (let i = 0; i < n; i++) pts.push(half[2 * i], 0, -half[2 * i + 1]);
+      } else {
+        for (let i = 0; i < n; i++) pts.push(half[2 * i], 0, half[2 * i + 1]);
+        for (let i = n - 2; i > 0; i--) pts.push(half[2 * i], 0, -half[2 * i + 1]);
+      }
+      return pts;
+    };
+    const lift = (pts: number[], y: number) => {
+      for (let i = 1; i < pts.length; i += 3) pts[i] = y;
+      return pts;
+    };
+    // skin: rings up the head; the lips' patch left open (the lips draw themselves)
+    const skin = new MeshData();
+    const rows: number[][] = [];
+    // rows by height, with one exactly at each of the lips' patch's top and bottom: the hole's edge
+    const heights: number[] = [];
+    for (let y = head.y0 + 0.1 * k; y < head.y1 - 0.08 * k; y += 0.25 * k) if (Math.abs(y - lipTop) > 0.05 * k && Math.abs(y - lipBottom) > 0.05 * k) heights.push(y);
+    heights.push(lipTop, lipBottom);
+    heights.sort((p, q) => p - q);
+    for (const y of heights) {
+      const sec = head.at(y);
+      if (!sec || sec.W < 0.15 * k) continue;
+      rows.push(lift(ringOf(sec, Math.min(0.6 * sec.W, 3.6 * k)), y));
+    }
+    skin.grid(rows, !cut);
+    if (rows.length) skin.fan(rows[rows.length - 1], true);
+    const lipVert = new Set<number>();
+    for (let i = 0; i < skin.pos.length / 3; i++) {
+      const x = skin.pos[3 * i], y = skin.pos[3 * i + 1], z = skin.pos[3 * i + 2], sec = head.at(y);
+      if (sec && inLips(x, y, z, sec)) lipVert.add(i);
+    }
+    const kept: number[] = [];
+    for (let t = 0; t < skin.idx.length; t += 3) {
+      const a = skin.idx[t], b = skin.idx[t + 1], c = skin.idx[t + 2];
+      // any corner inside: the hole runs along the rows at the patch's top and bottom and past its
+      // sides, where the patch reaches on over the bare skin (lipSurface)
+      if (!(lipVert.has(a) || lipVert.has(b) || lipVert.has(c))) kept.push(a, b, c);
+    }
+    skin.idx = kept;
+    const nv = skin.pos.length / 3, w = new Float32Array(nv), cw = new Float32Array(nv);
+    for (let i = 0; i < nv; i++) {
+      w[i] = jawWeight(k, ph, skin.pos[3 * i], skin.pos[3 * i + 1]);
+      cw[i] = cheekWeight(k, ph, skin.pos[3 * i], skin.pos[3 * i + 1]);
+    }
+
+    // skull: the vault, under the skin by the scalp's thickness, from the brain's base up
+    const skull = new MeshData();
+    const t = 0.65 * k, srows: number[][] = [];
+    for (let y = brain.y0 - 0.3 * k; y < head.y1 - t; y += 0.25 * k) {
+      const sec = head.at(y);
+      if (!sec || sec.W - t < 0.3 * k) continue;
+      let inset = insetSection(sec, t);
+      // a measured skin has the nose in it: the skull under it stops at the bone's front (the 2D skull)
+      if (inset.ring) {
+        let fx = Infinity;
+        for (let i = 0; i < prof.skull.length - 1; i++) {
+          const a = prof.skull[i], b = prof.skull[i + 1];
+          if ((a.y - y) * (b.y - y) > 0 || a.y === b.y) continue;
+          // (only a crossing in the head's front half: the outline is open, and at some heights
+          // its one crossing is the back's)
+          const x = a.x + ((y - a.y) / (b.y - a.y)) * (b.x - a.x);
+          if (x > (sec.F + sec.Bk) / 2) fx = Number.isFinite(fx) ? Math.max(fx, x) : x;
+        }
+        if (Number.isFinite(fx)) {
+          const r = inset.ring.slice();
+          for (let i = 0; i < r.length / 2; i++) r[2 * i] = Math.min(r[2 * i], fx);
+          inset = measured(r, undefined, inset.cx ?? 0);
+        }
+      }
+      srows.push(lift(ringOf(inset, 0.5 * inset.W), y));
+    }
+    skull.grid(srows, !cut);
+    if (srows.length) skull.fan(srows[srows.length - 1], true);
+
+    // brain: its rings, as the wireframe draws them
+    const brainM = new MeshData();
+    const brows: number[][] = [];
+    const N = 48;
+    for (let y = brain.y0 + 0.05 * k; y < brain.y1 - 0.02 * k; y += 0.2 * k) {
+      const sec = brain.at(y);
+      if (!sec) continue;
+      const row: number[] = [];
+      const n = cut ? N / 2 : N;
+      for (let i = 0; i <= n - (cut ? 0 : 1); i++) {
+        const th = cut ? Math.PI + (i / n) * Math.PI : (i / n) * Math.PI * 2, c = Math.cos(th), sn = Math.sin(th);
+        const pp = c >= 0 ? sec.pf : sec.pb;
+        const x = c >= 0 ? sec.xw + (sec.Fs - sec.xw) * Math.pow(c, 2 / pp) : sec.xw - (sec.xw - sec.Bk) * Math.pow(-c, 2 / pp);
+        row.push(x, y, Math.sign(sn) * sec.W * Math.pow(Math.abs(sn), 2 / pp));
+      }
+      brows.push(row);
+    }
+    brainM.grid(brows, !cut);
+    if (brows.length) {
+      // (cut open, the closing triangle's straight edge meets the section)
+      brainM.fan(brows[0], true);
+      brainM.fan(brows[brows.length - 1], true);
+    }
+    // cut open, the brain shows its section on the midline: the hull's own edge there, filled
+    if (cut && brows.length > 2) {
+      const outline: Vec[] = [];
+      for (const r of brows) outline.push({ x: r[r.length - 3], y: r[r.length - 2] });
+      for (let j = brows.length - 1; j >= 0; j--) outline.push({ x: brows[j][0], y: brows[j][1] });
+      const tri = THREE.ShapeUtils.triangulateShape(outline.map((p) => new THREE.Vector2(p.x, p.y)), []);
+      const base = brainM.pos.length / 3;
+      for (const p of outline) brainM.v(p.x, p.y, 0);
+      for (const [a, b, c] of tri) brainM.idx.push(base + a, base + b, base + c);
+    }
+
+    // spine: the vertebral bodies, the dens, and the cord
+    const spine = new MeshData();
+    const S = spineOf(k), hb = S.bodyH / 2;
+    S.levels.forEach((lv, i) => {
+      const lo = P(lv.front, lv.y - hb), hi = P(lv.front, lv.y + hb);
+      spine.cylinder(P(lv.front - BODY_D / 2, 0).x, 0, (BODY_D / 2) * k, (0.85 + 0.04 * i) * k, lo.y, hi.y);
+      if (i === 0) {
+        const d0 = P(S.densFront - DENS_W / 2, 0).x, top = P(0, S.densTop).y;
+        spine.cylinder(d0, 0, (DENS_W / 2) * k, (DENS_W / 2) * k, hi.y, top - 0.1 * k, 14);
+      }
+    });
+    for (let y = -4.4; y < 9.8; y += 0.4) {
+      const at = (yy: number) => P(S.canalMid(yy) - (yy > 8.5 ? (yy - 8.5) * 0.12 : 0), 0).x;
+      spine.cylinder(at(y), 0, (CORD / 2) * k, (CORD / 2) * 1.3 * k, P(0, y).y, P(0, y + 0.42).y, 12);
+    }
+
+    // teeth: the same prisms as their outlines
+    const upper = new MeshData(), lower = new MeshData(), scratch = new Lines();
+    teeth(scratch, upFront, upDepth, upHalf, UPPER_TEETH, (u) => (7.95 + 0.3 * u * u) * k, 1, upper, cut);
+    teeth(scratch, loFront, loDepth, loHalf, LOWER_TEETH, (u) => (7.75 + 0.45 * Math.pow(u, 1.5)) * k, -1, lower, cut);
+
+    // mandible: a ribbon from its lower border up to the alveolar border, the ramus' front edge,
+    // the coronoid, the notch and the condyle
+    const mand = new MeshData();
+    for (const side of cut ? [-1] : [1, -1]) {
+      const lowerB = even(mpts([[6.4, 4.6, 0], [5.6, 4.45, 1.5], [4.5, 4.4, 2.6], [3.2, 4.5, 3.5], [1.8, 4.85, 4.15], [0.4, 5.6, 4.6], [-0.55, 6.6, 4.85], [-0.9, 7.6, 4.9], [-1.45, 8.9, 4.95], [-1.9, 9.7, 5.0], [-2.15, 10.2, 5.0]], side), 48);
+      const upperB = even(mpts([[6.72, 7.15, 0], [6.2, 7.05, 1.05], [5.4, 7.05, 1.85], [4.3, 7.1, 2.6], [3.0, 7.15, 3.15], [1.9, 7.2, 3.55], [1.1, 7.7, 4.0], [0.6, 8.9, 4.35], [0.15, 10.1, 4.6], [-0.9, 9.4, 4.85], [-1.8, 10.25, 4.95]], side), 48);
+      mand.grid([lowerB.flat(), upperB.flat()], false);
+    }
+
+    const eyesM = new MeshData();
+    for (const e of eyes) if (!cut || e[2] < 0) eyesM.sphere(e, eyeR, 18);
+
+    return {
+      fixed: [["skull", skull], ["brain", brainM], ["spine", spine], ["teeth", upper], ["eyes", eyesM]],
+      jaw: [["jaw", mand], ["teeth", lower]],
+      skin: { data: skin, rest: new Float32Array(skin.pos), w, c: cw },
+    };
+  };
+  return { model, head, condyle, lipHalf, lipTop, lipBottom, center, shell, fixed, jaw, chin, eyes, eyeR, surfaces };
 }
 
 // ------------------------------------------------------------------ the renderer
@@ -686,6 +1023,8 @@ export class Anatomy3D {
   readonly camera = new THREE.PerspectiveCamera(24, 1, 5, 2000);
   private readonly beams = new Beams();
   private rest: Rest | null = null;
+  /** the head form the rest was built with (headForm.ts): a new one rebuilds it */
+  private restRev = -1;
   private w = 1;
   private h = 1;
   /** a narrow screen: readouts above and below the head (as the 2D view) */
@@ -721,13 +1060,31 @@ export class Anatomy3D {
   private readonly v3 = new THREE.Vector3();
   private readonly right = new THREE.Vector3();
   private readonly toHead = new THREE.Matrix4();
+  /** The parts as shaded surfaces, cut open down the middle or whole, each part shown or not
+   *  (null: the wireframe alone). The app's own head sets it each frame. */
+  surfaces: { cut: boolean; parts: { skin: boolean; face: boolean; jaw: boolean; skull: boolean; brain: boolean; spine: boolean; inside: boolean } } | null = null;
+  private readonly surf = new THREE.Group();
+  private readonly jawSurf = new THREE.Group();
+  private built: { rest: Rest; cut: boolean; meshes: [SurfacePart, THREE.Mesh][]; skin: THREE.Mesh; set: SurfaceSet } | null = null;
+  private readonly materials = new Map<SurfacePart, THREE.MeshLambertMaterial>();
   /** the narrowest constriction this frame (for the measurement label), body cm */
   caliper: { x: number; y: number; z: number; area: number } | null = null;
 
   constructor() {
     this.scene.add(this.beams.group);
+    this.scene.add(surfaceLights());
+    this.beams.group.add(this.surf);
+    this.surf.add(this.jawSurf);
+    this.jawSurf.matrixAutoUpdate = false;
     this.scene.fog = new THREE.Fog(0x000000, 50, 100);
     for (let i = 0; i < 200; i++) this.particles.push({ s: Math.random() * 17, u: Math.random() * 2 - 1, v: Math.random() * 2 - 1, life: Math.random(), px: NaN, py: NaN, pz: NaN });
+  }
+
+  /** Ink on paper (an old anatomy plate) or beams: the lines, and the fog that fades them with
+   *  depth toward the ground they're drawn on. */
+  setPlate(on: boolean): void {
+    this.beams.setPlate(on);
+    (this.scene.fog as THREE.Fog).color.set(on ? 0xffffff : 0x000000);
   }
 
   /** the group the head's lines are drawn in (its own nods and tilts turn it, unless `drawing.mounted`) */
@@ -756,11 +1113,15 @@ export class Anatomy3D {
     const k = model.tract.scale, ph = model.bodyParams.pharynx;
     const ring = (q: Section) => {
       const t = Math.min(Math.PI, Math.abs(turn)), sg = turn < 0 ? -1 : 1;
+      if (q.ring) {
+        const [x, z] = ringAt(q.ring, Math.PI - t);
+        return { x, z: sg * z };
+      }
       if (t <= Math.PI / 2) {
         const z = q.W * Math.pow(Math.sin(t), 2 / q.pf);
         return { x: frontX(q, z), z: sg * z };
       }
-      return { x: q.xw - (q.xw - q.Bk) * Math.pow(Math.abs(Math.cos(t)), 2 / PB), z: sg * q.W * Math.pow(Math.sin(t), 2 / PB) };
+      return { x: q.xw - (q.xw - q.Bk) * Math.pow(Math.abs(Math.cos(t)), 2 / q.pb), z: sg * q.W * Math.pow(Math.sin(t), 2 / q.pb) };
     };
     const p = ring(s);
     // template coordinates: the jaw's border is drawn there
@@ -778,6 +1139,8 @@ export class Anatomy3D {
     if (face >= 1) return { ...p, face: jawed };
     // the neck's ring, held from just under the chin upwards
     const NECK = 2.3, yn = (Y > NECK ? (NECK >= 7 ? NECK : 7 - (7 - NECK) * ph) : Y) * k;
+    // a measured skin has its jaw's edge and the neck under it already: only the weight is wanted
+    if (s.ring) return { ...p, face: jawed * face };
     const n = ring(r.head.at(Y > NECK ? yn : y) ?? s);
     const w = 1 - jawed * (1 - face);
     return { x: n.x + (p.x - n.x) * w, z: n.z + (p.z - n.z) * w, face: jawed * face };
@@ -787,8 +1150,10 @@ export class Anatomy3D {
   skinTurn(model: VoiceModel, y: number, x: number, z: number): number {
     const s = this.restFor(model).head.at(y);
     if (!s) return Math.atan2(z, x);
-    const u = Math.min(1, Math.abs(z) / s.W), sg = z < 0 ? -1 : 1;
-    return sg * (x >= s.xw ? Math.asin(Math.pow(u, s.pf / 2)) : Math.PI - Math.asin(Math.pow(u, PB / 2)));
+    const sg = z < 0 ? -1 : 1;
+    if (s.ring) return sg * (Math.PI - Math.atan2(Math.abs(z), (s.cx ?? 0) - x));
+    const u = Math.min(1, Math.abs(z) / s.W);
+    return sg * (x >= s.xw ? Math.asin(Math.pow(u, s.pf / 2)) : Math.PI - Math.asin(Math.pow(u, s.pb / 2)));
   }
 
   /** how much of the jaw's turn and the cheeks' puff a point of the skin takes (rest pose) */
@@ -843,7 +1208,105 @@ export class Anatomy3D {
 
   dispose(): void {
     this.beams.dispose();
+    this.unbuild();
+    this.tongueMesh?.geometry.dispose();
+    this.tongueCut?.geometry.dispose();
+    this.lipMesh?.geometry.dispose();
+    for (const m of this.materials.values()) m.dispose();
   }
+
+  private material(part: SurfacePart): THREE.MeshLambertMaterial {
+    let m = this.materials.get(part);
+    if (!m) {
+      this.materials.set(part, (m = surfaceMaterial(part)));
+      m.clippingPlanes = this.clip;
+    }
+    return m;
+  }
+
+  private unbuild(): void {
+    if (!this.built) return;
+    for (const [, m] of this.built.meshes) {
+      m.removeFromParent();
+      m.geometry.dispose();
+    }
+    this.built = null;
+  }
+
+  /** the surfaces in this frame's pose: the jaw's turn, the cheeks' puff; which parts show */
+  private poseSurfaces(rest: Rest, k: number, phi: number, puff: number): void {
+    const want = this.surfaces;
+    this.surf.visible = !!want;
+    this.beams.setDepth(!!want);
+    // cut open: everything on the near side of the midline goes, lines and surfaces alike
+    const clip = want?.cut ? this.clipPlanes : null;
+    if (clip) clip[0].set(this.v3.set(0, 0, -1), 0.02 * k).applyMatrix4(this.beams.group.matrixWorld);
+    this.clip = clip;
+    this.beams.setClip(clip);
+    for (const m of this.materials.values()) {
+      if ((m.clippingPlanes === null) !== (clip === null)) {
+        m.clippingPlanes = clip;
+        m.needsUpdate = true;
+      }
+    }
+    if (!want) return;
+    if (!this.built || this.built.rest !== rest || this.built.cut !== want.cut) {
+      this.unbuild();
+      const set = rest.surfaces(want.cut);
+      const meshes: [SurfacePart, THREE.Mesh][] = [];
+      for (const [part, data] of set.fixed) {
+        const m = new THREE.Mesh(data.geometry(), this.material(part));
+        this.surf.add(m);
+        meshes.push([part, m]);
+      }
+      for (const [part, data] of set.jaw) {
+        const m = new THREE.Mesh(data.geometry(), this.material(part));
+        this.jawSurf.add(m);
+        meshes.push([part, m]);
+      }
+      const skin = new THREE.Mesh(set.skin.data.geometry(), this.material("skin"));
+      this.surf.add(skin);
+      meshes.push(["skin", skin]);
+      this.built = { rest, cut: want.cut, meshes, skin, set };
+    }
+    const p = want.parts;
+    const shown: Record<SurfacePart, boolean> = { skin: p.skin, skull: p.skull, brain: p.brain, spine: p.spine, jaw: p.jaw, teeth: p.jaw, eyes: p.face, tongue: p.inside, tongueCut: p.inside, lips: p.skin };
+    for (const [part, m] of this.built.meshes) m.visible = shown[part];
+    // the jaw turns about the condyles
+    const C = rest.condyle;
+    this.jawSurf.matrix.makeTranslation(C.x, C.y, 0).multiply(this.m4.makeRotationZ(phi)).multiply(this.m4b.makeTranslation(-C.x, -C.y, 0));
+    this.jawSurf.matrixWorldNeedsUpdate = true;
+    // the skin follows the jaw and the cheeks as far as each point is weighted to (when they move)
+    // (the tongue shows again when it is drawn this frame)
+    if (this.tongueMesh) this.tongueMesh.visible = this.tongueCut!.visible = false;
+    if (this.lipMesh) this.lipMesh.visible = false;
+    if (!p.skin) this.skinPose.built = null;
+    const fresh = this.skinPose.built !== this.built;
+    if (p.skin && (fresh || this.skinPose.phi !== phi || this.skinPose.puff !== puff)) {
+      this.skinPose = { built: this.built, phi, puff };
+      const { rest: r0, w, c } = this.built.set.skin;
+      const pos = this.built.skin.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const a = pos.array as Float32Array;
+      for (let i = 0; i < w.length; i++) {
+        const z = r0[3 * i + 2];
+        const [dx, dz] = puffAt(k, c[i], z, puff);
+        const ang = phi * w[i];
+        const [x, y] = ang === 0 ? [r0[3 * i] + dx, r0[3 * i + 1]] : rotXY(r0[3 * i] + dx, r0[3 * i + 1], C, ang);
+        a[3 * i] = x;
+        a[3 * i + 1] = y;
+        a[3 * i + 2] = z + dz;
+      }
+      pos.needsUpdate = true;
+      this.built.skin.geometry.computeVertexNormals();
+      this.built.skin.geometry.computeBoundingSphere();
+    }
+  }
+  private skinPose: { built: unknown; phi: number; puff: number } = { built: null, phi: NaN, puff: NaN };
+  private readonly clipPlanes = [new THREE.Plane()];
+  /** the planes surfaces are cut at this frame (new materials take them too) */
+  private clip: THREE.Plane[] | null = null;
+  private readonly m4 = new THREE.Matrix4();
+  private readonly m4b = new THREE.Matrix4();
 
   /** forget the motion so far (a replay jumped): the face's springs and held-note time, the
    *  outline echoes, the airflow's particle trails and the vocal folds' strobe phase */
@@ -873,7 +1336,9 @@ export class Anatomy3D {
     const r = this.restFor(model);
     const half = Math.tan((this.camera.fov * Math.PI) / 360);
     // fit the head's height (and its width in a narrow screen) at a male's size, so bodies compare
-    const d = 1.1 * Math.max(15.2 / half, 11 / (half * Math.max(0.3, this.camera.aspect)));
+    // (a head form taller than that: its own height)
+    const tall = Math.max(15.2, (r.head.y1 - r.head.y0) / 2 + 0.6);
+    const d = 1.1 * Math.max(tall / half, 11 / (half * Math.max(0.3, this.camera.aspect)));
     const target = r.center.clone();
     // facing left: the same three-quarter view from the head's other side
     const az = this.facing > 0 ? 0.62 : Math.PI - 0.62, el = 0.2;
@@ -885,7 +1350,19 @@ export class Anatomy3D {
   }
 
   private restFor(model: VoiceModel): Rest {
-    if (!this.rest || this.rest.model !== model) this.rest = buildRest(model);
+    if (!this.rest || this.rest.model !== model || this.restRev !== headFormRev()) {
+      try {
+        this.rest = buildRest(model);
+      } catch (e) {
+        // a measured head that passed the checks but can't be built: the template's instead
+        if (!headFormFor(model)) throw e;
+        // (the worn form is only on the adult male: on any other body it was a default head that failed)
+        if (headFormWorn() && presetOf(model.body) === "male") refuseWornForm("This head form can't be built");
+        else dropDefaultHeads();
+        this.rest = buildRest(model);
+      }
+      this.restRev = headFormRev();
+    }
     return this.rest;
   }
 
@@ -935,6 +1412,8 @@ export class Anatomy3D {
     this.headPose(rest, k);
     const phi = jawAngle(model, a.jaw);
     const C = rest.condyle;
+    this.poseSurfaces(rest, k, phi, face.puff);
+    const solid = this.surfaces?.parts;
     const B = this.beams;
     // dim with depth: full brightness up to just in front of the head's middle
     const dist = this.camera.position.distanceTo(rest.center);
@@ -969,6 +1448,8 @@ export class Anatomy3D {
     for (const g of rest.fixed) {
       const feature = g.kind === "feature";
       B.gain = feature ? d.features : g.kind === "bone" ? d.bone : g.kind === "outer" ? (d.parts?.ears ?? 1) : g.kind === "brain" ? (d.parts?.brain ?? d.inner) : g.kind === "spine" ? (d.parts?.spine ?? d.inner) : d.inner;
+      // a part drawn as a surface keeps only its outlines on the midline
+      if (solid && ((g.kind === "brain" && solid.brain) || (g.kind === "spine" && solid.spine) || (g.kind === "bone" && solid.jaw))) continue;
       const color = feature && d.features > 1 ? V.blue : g.color;
       for (const l of g.lines) B.line(l, l.length / 3, color, feature ? g.width * widen : g.width, { alpha: g.alpha, hot: g.hot });
     }
@@ -984,7 +1465,7 @@ export class Anatomy3D {
       }
     }
     B.gain = d.shell;
-    for (const sk of d.shell > 0 ? rest.shell : []) {
+    for (const sk of d.shell > 0 && !solid?.skin ? rest.shell : []) {
       const P = this.tmp.reset();
       for (let i = 0; i < sk.w.length; i++) {
         const z = sk.a[3 * i + 2];
@@ -1059,15 +1540,20 @@ export class Anatomy3D {
       ECHO_AGES.forEach((age, i) => {
         const e = this.nearestEcho(this.clock - age);
         if (!e) return;
-        for (const l of e.lines) B.line(l.a, l.a.length / 3, l.color, 1, { alpha: (0.1 + 0.07 * i) * artCut });
+        for (const l of e.lines) {
+          // each afterglow with its part: the tongue inside, the chin with the jaw, the lips with the face
+          B.gain = l.color === V.green ? d.inner : l.color === V.red ? d.bone : d.features;
+          B.line(l.a, l.a.length / 3, l.color, 1, { alpha: (0.1 + 0.07 * i) * artCut });
+        }
       });
     }
 
+    B.gain = d.inner;
     this.tongue(f, a, k);
     B.line(tongueOutline, f.tongue.length, V.green, 1.6, { hot: true, alpha: artCut });
     B.gain = d.bone;
     B.line(chinNow, chinNow.length / 3, V.red, 1.5, { hot: true, alpha: artCut });
-    B.gain = 1;
+    B.gain = d.features;
     B.line(upperLip, upperLip.length / 3, V.pink, 1.5, { hot: true, alpha: artCut });
     B.line(lowerLip, lowerLip.length / 3, V.pink, 1.5, { hot: true, alpha: artCut });
     B.gain = d.inner;
@@ -1204,12 +1690,8 @@ export class Anatomy3D {
         B.poly(P, V.blueDim, 0.85, { alpha: 0.42 });
       }
       // the vermilion border, closing to the corners; the upper one with a Cupid's bow
+      const border = (z: number) => vermilion(upper, z, Wm, Wl, k);
       const Wv = Math.min(Wl, Wm + 0.3 * k);
-      const border = (z: number) => {
-        const s = Math.sqrt(Math.max(0, 1 - (z / Wv) ** 2));
-        const bow = upper ? -0.07 * Math.exp(-((z / (0.32 * k)) ** 2)) + 0.05 * Math.exp(-(((Math.abs(z) - 0.55 * k) / (0.3 * k)) ** 2)) : 0;
-        return Math.max(0, (upper ? 0.42 : 0.45) * s + bow * s);
-      };
       B.poly(row(upper, border, -Wv, Wv, 28), V.pink, 1.3 * widen, { alpha: 0.95 });
       B.poly(row(upper, (z) => 0.45 * border(z), -Wv, Wv, 28), V.pink, 1.0 * widen, { alpha: 0.45 });
     }
@@ -1221,12 +1703,89 @@ export class Anatomy3D {
     for (let i = 0; i <= n; i++) P.p(...pt(true, 0, -Wm + (2 * Wm * i) / n));
     if (open) for (let i = n - 1; i > 0; i--) P.p(...pt(false, 0, -Wm + (2 * Wm * i) / n));
     B.poly(P, V.pink, this.drawing.parts?.pop ? 2.1 * widen : 2.1, { hot: true, close: open });
-    return open ? P.a.slice(0, P.n * 3) : null;
+    const mouth = open ? P.a.slice(0, P.n * 3) : null;
+    this.lipSurface(pt, Wm, Wl, k, open);
+    return mouth;
   }
+
+  /** The lips' patch as a surface, filling the skin's hole round the mouth: each lip from its edge
+   *  out to the patch's far edge, vermilion inside its border and skin beyond (vermilion only with
+   *  the face shown). Its grid is fixed and moved in place each frame. */
+  private lipSurface(pt: (upper: boolean, t: number, z: number, seam?: boolean) => V3, Wm: number, Wl: number, k: number, open: boolean): void {
+    const want = this.surfaces;
+    if (!want || !want.parts.skin) return;
+    // columns: the sides past the hole's edge (on the bare skin), the corners exactly at ±Wm
+    // and at ±Wv, where the vermilion ends
+    const NS = 4, NV = 3, NM = 18, NT = 12, NZ = 2 * (NS + NV) + NM;
+    const reach = Wl + 0.4 * k, Wv = Math.min(Wl, Wm + 0.3 * k);
+    const knots = [-reach, -Wv, -Wm, Wm, Wv, reach], counts = [NS, NV, NM, NV, NS];
+    const zAt = (j: number): number => {
+      for (let seg = 0; seg < counts.length; seg++) {
+        if (j <= counts[seg] || seg === counts.length - 1) return knots[seg] + ((knots[seg + 1] - knots[seg]) * j) / counts[seg];
+        j -= counts[seg];
+      }
+      return reach;
+    };
+    if (!this.lipMesh) {
+      const M = new MeshData();
+      for (let l = 0; l < 2; l++) {
+        const rows: number[][] = [];
+        for (let i = 0; i <= NT; i++) rows.push(new Array(3 * (NZ + 1)).fill(0));
+        M.grid(rows, false);
+      }
+      const g = M.geometry();
+      (g.getAttribute("position") as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+      g.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(M.pos.length), 3).setUsage(THREE.DynamicDrawUsage));
+      this.lipMesh = new THREE.Mesh(g, this.material("lips"));
+      this.surf.add(this.lipMesh);
+    }
+    const geo = this.lipMesh.geometry;
+    const pos = geo.getAttribute("position") as THREE.BufferAttribute, col = geo.getAttribute("color") as THREE.BufferAttribute;
+    const a = pos.array as Float32Array, c = col.array as Float32Array;
+    const lip = this.c3.setStyle(LIP_COLORS.lip, THREE.LinearSRGBColorSpace), skin = this.c3b.setStyle(LIP_COLORS.skin, THREE.LinearSRGBColorSpace);
+    const face = want.parts.face;
+    let o = 0;
+    for (const upper of [true, false]) {
+      for (let i = 0; i <= NT; i++) {
+        const t = i / NT;
+        for (let j = 0; j <= NZ; j++) {
+          const z = zAt(j);
+          const q = pt(upper, t, z, true);
+          // vermilion to the border, softening inside it; none beyond the corners
+          const b = vermilion(upper, z, Wm, Wl, k), m = face && b > 0 ? 1 - smooth(b - 0.08, b, t) : 0;
+          a[o] = q[0];
+          a[o + 1] = q[1];
+          a[o + 2] = q[2];
+          c[o] = skin.r + (lip.r - skin.r) * m;
+          c[o + 1] = skin.g + (lip.g - skin.g) * m;
+          c[o + 2] = skin.b + (lip.b - skin.b) * m;
+          o += 3;
+        }
+      }
+    }
+    // lips together: both inner edges on one line
+    if (!open) {
+      const lo = (NT + 1) * (NZ + 1) * 3;
+      for (let j = 0; j <= NZ; j++) {
+        for (let d = 0; d < 3; d++) {
+          const u = 3 * j + d, l = lo + 3 * j + d, mid = (a[u] + a[l]) / 2;
+          a[u] = a[l] = mid;
+        }
+      }
+    }
+    pos.needsUpdate = true;
+    col.needsUpdate = true;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    this.lipMesh.visible = true;
+  }
+  private lipMesh: THREE.Mesh | null = null;
+  private readonly c3 = new THREE.Color();
+  private readonly c3b = new THREE.Color();
 
   /** the lips' patch for a frame: its points (`pt`), the opening's half-width, the patch's, and
    *  whether the lips are apart (in the engine's frame) */
-  private lipPatch(rest: Rest, model: VoiceModel, f: HumanFrame, a: HumanArtic, phi: number): { pt: (upper: boolean, t: number, z: number) => V3; Wm: number; Wl: number; open: boolean } {
+  private lipPatch(rest: Rest, model: VoiceModel, f: HumanFrame, a: HumanArtic, phi: number): { pt: (upper: boolean, t: number, z: number, seam?: boolean) => V3; Wm: number; Wl: number; open: boolean } {
     const k = model.tract.scale, C = rest.condyle, head = rest.head;
     const ph = model.bodyParams.pharynx;
     const Wl = rest.lipHalf;
@@ -1243,7 +1802,9 @@ export class Anatomy3D {
     const bulge0u = ul.x - base(ul.y, 0), bulge0l = ll.x - base(ll.y, 0), avg0 = (bulge0u + bulge0l) / 2;
     const yTop = up[up.length - 1].y, yBot = lo[lo.length - 1].y;
     /** a point of the patch: upper or lower lip, t from the edge (0) to the patch's far edge (1), at z */
-    const pt = (upper: boolean, t: number, z: number): V3 => {
+    /** `seam`: running into the skin's own surface toward the patch's far edge and sides (the
+     *  surface's patch meets the skin there); the outline drawing leaves it out */
+    const pt = (upper: boolean, t: number, z: number, seam = false): V3 => {
       const sz = Math.sqrt(Math.max(0, 1 - (z / Wm) ** 2));
       const M = along(upper ? up : lo, upper ? cu : cl, t);
       const edge = upper ? ul : ll, far = upper ? yTop : yBot;
@@ -1252,7 +1813,12 @@ export class Anatomy3D {
       const y = ye + ((M.y - edge.y) * (far - ye)) / (Math.abs(span) < 1e-4 ? 1e-4 : span);
       const g = Math.pow(Math.max(0, 1 - (z / Wl) ** 2), 1.5);
       const bulge = M.x - base(M.y, 0) + (avg0 - (upper ? bulge0u : bulge0l)) * (1 - sz) * (1 - t);
-      const x = base(y, z) + bulge * g;
+      let x = base(y, z) + bulge * g;
+      if (seam) {
+        const s = head.at(y);
+        // (to the sides only past the corners, so the opening stays where its outline is drawn)
+        if (s) x += (frontX(s, z) - x) * Math.max(smooth(0.8, 1, t), smooth(Math.max(Wm, 0.85 * Wl), Wl, Math.abs(z)));
+      }
       const natural = upper ? 0.5 * (1 - sz) * (1 - t) : 0.5 * (1 + sz) + 0.5 * (1 - sz) * t;
       const w = natural + (jawWeight(k, ph, x, y) - natural) * smooth(Wm, Wl, Math.abs(z));
       // the cheeks' puff, as the shell beside the patch takes it
@@ -1305,7 +1871,70 @@ export class Anatomy3D {
       for (const fr of frames) P.p(...at(fr, ph));
       this.beams.poly(P, V.green, Math.abs(ph) > 1 ? 1.25 : 1.0, { alpha: Math.abs(ph) > 1 ? 0.8 : 0.45 });
     }
+    this.tongueSurface(frames.length, (i, ph) => at(frames[i], ph), T);
   }
+
+  /** The tongue as a surface: its back from side to side (only the far side when cut open, its
+   *  section on the midline then filled with muscle). Rebuilt each frame; it is small. */
+  private tongueSurface(n: number, at: (i: number, ph: number) => V3, outline: Vec[]): void {
+    const want = this.surfaces;
+    const show = !!want && want.parts.inside;
+    if (!show) return;
+    const m = 12, cut = want.cut;
+    if (!this.tongueMesh || this.tongueShape !== `${n}/${cut}`) {
+      // the surface's grid is fixed: n stations by m + 1 points round, moved in place each frame
+      const M = new MeshData(), rows: number[][] = [];
+      for (let i = 0; i < n; i++) rows.push(new Array(3 * (m + 1)).fill(0));
+      M.grid(rows, false);
+      const g = M.geometry();
+      (g.getAttribute("position") as THREE.BufferAttribute).setUsage(THREE.DynamicDrawUsage);
+      if (!this.tongueMesh) {
+        this.tongueMesh = new THREE.Mesh(g, this.material("tongue"));
+        this.tongueCut = new THREE.Mesh(new THREE.BufferGeometry(), this.material("tongueCut"));
+        this.surf.add(this.tongueMesh, this.tongueCut);
+      } else {
+        this.tongueMesh.geometry.dispose();
+        this.tongueMesh.geometry = g;
+      }
+      this.tongueShape = `${n}/${cut}`;
+      this.tongueLast = [];
+    }
+    const lo = -Math.PI / 2, hi = cut ? 0 : Math.PI / 2;
+    const geo = this.tongueMesh.geometry, pos = geo.getAttribute("position") as THREE.BufferAttribute, arr = pos.array as Float32Array;
+    let o = 0;
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j <= m; j++) {
+        const q = at(i, lo + ((hi - lo) * j) / m);
+        arr[o++] = q[0];
+        arr[o++] = q[1];
+        arr[o++] = q[2];
+      }
+    }
+    pos.needsUpdate = true;
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    this.tongueMesh.visible = true;
+    if (!cut || outline.length <= 3) return;
+    // its section on the midline, triangulated again only when the outline moved
+    const last = this.tongueLast;
+    let same = last.length === 2 * outline.length;
+    for (let i = 0; same && i < outline.length; i++) same = last[2 * i] === outline[i].x && last[2 * i + 1] === outline[i].y;
+    if (!same) {
+      this.tongueLast = outline.flatMap((p) => [p.x, p.y]);
+      const C = new MeshData();
+      const tri = THREE.ShapeUtils.triangulateShape(outline.map((p) => new THREE.Vector2(p.x, p.y)), []);
+      for (const p of outline) C.v(p.x, p.y, 0);
+      for (const [a, b, c] of tri) C.idx.push(a, b, c);
+      this.tongueCut!.geometry.dispose();
+      this.tongueCut!.geometry = C.geometry();
+    }
+    this.tongueCut!.visible = true;
+  }
+  private tongueMesh: THREE.Mesh | null = null;
+  private tongueCut: THREE.Mesh | null = null;
+  private tongueShape = "";
+  /** the section's outline as last triangulated (x, y pairs) */
+  private tongueLast: number[] = [];
 
   // ------------------------------------------------------------------ the airway
   private airway(model: VoiceModel, f: HumanFrame, tele: TelemetryMessage | null, view: ViewFlags, k: number): void {
@@ -1583,6 +2212,15 @@ export class Anatomy3D {
     }
     F.lines.forEach((l, i) => B.line(l, l.length / 3, i % 4 === 0 ? V.white : V.blueMid, i % 4 === 0 ? 1.3 : 1.0, { alpha: i % 4 === 2 ? 0.6 : 0.9, hot: i % 4 === 0 }));
   }
+}
+
+/** how far up (or down) a lip its vermilion reaches at z, as the patch's t: closing to the
+ *  corners, the upper lip with a Cupid's bow */
+function vermilion(upper: boolean, z: number, Wm: number, Wl: number, k: number): number {
+  const Wv = Math.min(Wl, Wm + 0.3 * k);
+  const s = Math.sqrt(Math.max(0, 1 - (z / Wv) ** 2));
+  const bow = upper ? -0.07 * Math.exp(-((z / (0.32 * k)) ** 2)) + 0.05 * Math.exp(-(((Math.abs(z) - 0.55 * k) / (0.3 * k)) ** 2)) : 0;
+  return Math.max(0, (upper ? 0.42 : 0.45) * s + bow * s);
 }
 
 function rotXY(x: number, y: number, c: Vec, ang: number): [number, number] {

@@ -8,3 +8,9 @@ src/wasm/chimera.wasm
 
 # duet shows (?show=<id>) are made locally and are never published: often covers of songs we have no rights to
 public/shows/
+
+# a local, personal head form baked into this machine's builds only (src/ui/render/headForm.ts)
+personal/
+
+# Python caches (tools/head)
+__pycache__/

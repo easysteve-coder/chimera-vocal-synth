@@ -33,7 +33,7 @@ const NOT_BUILT: &str = "<!doctype html><body style='background:#000;color:#fff;
 /// number of telemetry values. Those follow (see
 /// `TELE_HEADER`), then the `TELE_LABELS` bytes of active labels if there was telemetry, then the
 /// samples as f32. Keep in step with `src/ui/pluginState.ts`.
-pub const POLL_HEADER: usize = 25;
+pub const POLL_HEADER: usize = 26;
 
 /// The editor window's first size, and the limits of its grip (points).
 pub const WINDOW_DEFAULT: (u32, u32) = (1280, 800);
@@ -283,6 +283,7 @@ impl Bridge {
             s.playing.load(Ordering::Relaxed) as u8 as f64,
             frame.body.female,
             frame.body.child,
+            frame.body.throat,
             // the serial first: the audio thread writes it last
             s.spoken_serial.load(Ordering::Acquire) as f64,
             s.spoken_line.load(Ordering::Relaxed) as f64,
@@ -386,7 +387,7 @@ impl Bridge {
                 shared.edit(|p| p.cursor = Some(index));
             }
             Command::Body { body } => {
-                let body = BodyMix::new(body.female, body.child);
+                let body = body.clamped();
                 {
                     let mut s = settings();
                     s.body = body;

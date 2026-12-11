@@ -326,27 +326,45 @@ impl BodyName {
 /// anatomy, the calibrated phoneme targets, the default pitch) blends with these weights; at a
 /// preset it is exactly that preset.
 ///
-/// Deserializes from a preset name (`"female"`) or `{ "female": f, "child": c }`.
+/// `throat` lengthens the pharynx beyond the blend's own (cm in the body, + = a lower-set larynx,
+/// as one person's may sit lower than the calibrated average): the pharynx's stretch of the
+/// template (`pharynx`) grows by it. It is a person's measure, so it leaves the weights alone.
+///
+/// Deserializes from a preset name (`"female"`) or `{ "female": f, "child": c, "throat": t }`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct BodyMix {
     pub female: f64,
     pub child: f64,
+    pub throat: f64,
 }
 
 impl BodyMix {
-    pub const MALE: BodyMix = BodyMix { female: 0.0, child: 0.0 };
-    pub const FEMALE: BodyMix = BodyMix { female: 1.0, child: 0.0 };
-    pub const CHILD: BodyMix = BodyMix { female: 0.0, child: 1.0 };
+    pub const MALE: BodyMix = BodyMix { female: 0.0, child: 0.0, throat: 0.0 };
+    pub const FEMALE: BodyMix = BodyMix { female: 1.0, child: 0.0, throat: 0.0 };
+    pub const CHILD: BodyMix = BodyMix { female: 0.0, child: 1.0, throat: 0.0 };
+    /// how far the throat may be lengthened (cm; negative shortens it)
+    pub const THROAT_RANGE: (f64, f64) = (-1.5, 3.0);
 
-    /// Clamped to 0..1 (non-finite values count as 0).
+    /// Clamped to 0..1 (non-finite values count as 0); the throat as calibrated.
     pub fn new(female: f64, child: f64) -> BodyMix {
+        BodyMix::with_throat(female, child, 0.0)
+    }
+
+    /// Clamped as `new`, and the throat into `THROAT_RANGE` (non-finite: 0).
+    pub fn with_throat(female: f64, child: f64, throat: f64) -> BodyMix {
         let c = |x: f64| if x.is_finite() { clamp(x, 0.0, 1.0) } else { 0.0 };
-        BodyMix { female: c(female), child: c(child) }
+        let t = if throat.is_finite() { clamp(throat, Self::THROAT_RANGE.0, Self::THROAT_RANGE.1) } else { 0.0 };
+        BodyMix { female: c(female), child: c(child), throat: t }
+    }
+
+    /// This, clamped (`with_throat`).
+    pub fn clamped(self) -> BodyMix {
+        BodyMix::with_throat(self.female, self.child, self.throat)
     }
 
     /// Weights of male, female and child (they sum to 1).
     pub fn weights(self) -> [(BodyName, f64); 3] {
-        let BodyMix { female: f, child: c } = BodyMix::new(self.female, self.child);
+        let BodyMix { female: f, child: c, .. } = BodyMix::new(self.female, self.child);
         [(BodyName::Male, (1.0 - c) * (1.0 - f)), (BodyName::Female, (1.0 - c) * f), (BodyName::Child, c)]
     }
 
@@ -375,8 +393,15 @@ impl BodyMix {
         self.weights().iter().fold(0.0, |acc, (b, w)| acc + w * f(*b))
     }
 
-    /// The blended anatomy (named after the nearest preset).
+    /// The blended anatomy (named after the nearest preset), its pharynx lengthened by the throat.
     pub fn body(self) -> HumanBody {
+        let mut b = self.blended();
+        // the template's pharynx spans 7 cm (glottis to y 7) before the body's scale and stretch
+        b.pharynx += BodyMix::with_throat(0.0, 0.0, self.throat).throat / (7.0 * b.scale);
+        b
+    }
+
+    fn blended(self) -> HumanBody {
         if let Some(b) = self.preset() {
             return b.body();
         }
@@ -419,11 +444,13 @@ impl<'de> Deserialize<'de> for BodyMix {
                 female: f64,
                 #[serde(default)]
                 child: f64,
+                #[serde(default)]
+                throat: f64,
             },
         }
         Ok(match Wire::deserialize(d)? {
             Wire::Name(s) => BodyMix::from(s.as_str()),
-            Wire::Mix { female, child } => BodyMix::new(female, child),
+            Wire::Mix { female, child, throat } => BodyMix::with_throat(female, child, throat),
         })
     }
 }

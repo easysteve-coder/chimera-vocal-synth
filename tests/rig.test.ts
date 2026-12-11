@@ -40,6 +40,7 @@ type Mods = {
   VoiceModel: typeof import("../src/ui/analysis.ts").VoiceModel;
   BODIES: typeof import("../src/ui/body.ts").PRESETS;
   REST_ARTIC: typeof import("../src/ui/render/anatomy3d.ts").REST_ARTIC;
+  Anatomy3D: typeof import("../src/ui/render/anatomy3d.ts").Anatomy3D;
   nerves: typeof import("../src/rig/nerves.ts");
 };
 let M: Mods;
@@ -47,7 +48,7 @@ beforeAll(async () => {
   await initEngine();
   // the head reads the engine's tables as it loads: after the engine
   const [rig, pose, head, analysis, body, a3d, motion, nerves] = await Promise.all([import("../src/rig/rig.ts"), import("../src/rig/pose.ts"), import("../src/rig/head.ts"), import("../src/ui/analysis.ts"), import("../src/ui/body.ts"), import("../src/ui/render/anatomy3d.ts"), import("../src/rig/motion.ts"), import("../src/rig/nerves.ts")]);
-  M = { Rig: rig.Rig, motion, pose, head, VoiceModel: analysis.VoiceModel, BODIES: body.PRESETS, REST_ARTIC: a3d.REST_ARTIC, nerves };
+  M = { Rig: rig.Rig, motion, pose, head, VoiceModel: analysis.VoiceModel, BODIES: body.PRESETS, REST_ARTIC: a3d.REST_ARTIC, Anatomy3D: a3d.Anatomy3D, nerves };
 });
 
 function loadRig(): RigT {
@@ -238,6 +239,50 @@ describe("the head on the body", () => {
     }
   });
 
+  test.each(BODIES)("the skin round the jaw's angle doesn't fold under with the mouth wide open (%s)", (body) => {
+    // (once the angle swung back over the skin behind it, and the mandible showed through)
+    const a3 = new M.Anatomy3D(), model = new M.VoiceModel(M.BODIES[body], 48000), k = model.tract.scale;
+    const sh = a3.headShape(model), NT = 90, ys: number[] = [];
+    for (let y = sh.y0 + 0.2; y < 12 * k; y += 0.2) ys.push(y);
+    const rest: number[] = [], ok: boolean[] = [];
+    for (const y of ys) for (let j = 0; j <= NT; j++) {
+      const p = a3.skinAt(model, y, (j / NT) * Math.PI);
+      ok.push(!!p);
+      rest.push(p?.x ?? 0, y, p?.z ?? 0);
+    }
+    const n = rest.length / 3, jaw = new Float32Array(n), out = new Float32Array(3 * n);
+    for (let i = 0; i < n; i++) jaw[i] = a3.skinWeights(model, rest[3 * i], rest[3 * i + 1]).jaw;
+    a3.skinNow(model, { ...M.REST_ARTIC, jaw: 2.4, lipAp: 2.2 }, rest, jaw, new Float32Array(n), out);
+    const normal = (P: ArrayLike<number>, a: number, b: number, c: number) => {
+      const u = [0, 1, 2].map((d) => P[3 * b + d] - P[3 * a + d]), v = [0, 1, 2].map((d) => P[3 * c + d] - P[3 * a + d]);
+      return new THREE.Vector3(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]);
+    };
+    let folded = 0;
+    for (let r = 0; r + 1 < ys.length; r++) for (let j = 0; j < NT; j++) {
+      const a = r * (NT + 1) + j, b = a + 1, c = a + NT + 2;
+      // the angle and behind it, where the cheek's side meets the neck
+      if (!ok[a] || !ok[b] || !ok[c] || rest[3 * a] > 1.5 * k) continue;
+      const n0 = normal(rest, a, b, c), n1 = normal(out, a, b, c);
+      if (n0.length() < 1e-6) continue;
+      // turned over, or squeezed to nothing
+      if (n1.dot(n0) <= 0 || n1.length() / n0.length() < 0.05) folded++;
+    }
+    expect(folded).toBe(0);
+  });
+
+  test("the default heads blend by the body's weights: all child is the child's head, whatever the female share", async () => {
+    const hf = await import("../src/ui/render/headForm.ts");
+    const of = (female: number, child: number) => {
+      const m = new M.VoiceModel({ ...M.BODIES.child, female, child }, 48000);
+      return hf.headFormFor(m)!.rings!;
+    };
+    const a = of(0, 1), b = of(1, 1);
+    expect(b.r.length).toBe(a.r.length);
+    let d = 0;
+    a.r.forEach((row, i) => row.forEach((v, j) => (d = Math.max(d, Math.abs(v - b.r[i][j])))));
+    expect(d).toBeLessThan(1e-6);
+  });
+
   test("every point's weights sum to 1 (a fitted neck once dropped a share)", () => {
     const { rig } = wear();
     for (let i = 0; i < rig.n; i++) {
@@ -275,6 +320,119 @@ describe("the head on the body", () => {
     expect(maxMove(base, out, crown)).toBeLessThan(1e-4);
     expect(maxMove(base, out, rig.rim)).toBe(0);
     expect(maxMove(base, out, lipPairs(rig).map(([, l]) => l))).toBeGreaterThan(0.5);
+  });
+
+  test("a measured head (headForm.ts) is worn by the male body only, closes like the template's, and its lips' cut holds through the mouth's moves", async () => {
+    const hf = await import("../src/ui/render/headForm.ts");
+    // a made-up head: the template's outline with a longer back, a higher vault and a wider face
+    const T: [number, number][] = [[-4.6, 5.6], [0, 5.7], [4, 6.2], [8, 7.6], [12, 8.2], [16, 8.0], [20, 7.0], [23, 2.0]];
+    const form = {
+      version: 1,
+      neckFront: [[2.6, -4.6], [2.7, -1.5], [2.9, 0.4], [3.4, 1.7], [5.5, 3.0], [7.3, 3.4], [7.9, 4.6], [6.61, 5.6]],
+      face: [[6.86, 10.4], [7.05, 10.6], [7.75, 10.78], [8.75, 11.05], [9.25, 11.65], [8.95, 12.6], [8.35, 13.9], [7.7, 15.0], [7.95, 16.1], [7.9, 18.1], [6.9, 20.5]],
+      cranium: [[3.0, 23.3], [-2.6, 23.1], [-8.0, 19.8], [-10.0, 15.4], [-10.2, 12.2], [-10.4, 9.5], [-10.0, 6.0], [-9.6, 2.0], [-9.4, -4.6]],
+      width: T, widest: [[-4.6, 0.5], [10, 0.45], [23, 0.5]], plane: [[3.4, 7.0], [10, 7.6], [16.1, 7.4]],
+      pf: [[-4.6, 2.2], [12, 2.5], [23, 2.2]], pb: [[-4.6, 2.0], [12, 2.3], [23, 2.1]], eye: [6.5, 15.4], grow: [0.2, 0.04, 0.1],
+    };
+    expect(hf.parseHeadForm(JSON.stringify({ ...form, version: 2 }))).toBeNull();
+    expect(hf.parseHeadForm(JSON.stringify({ ...form, width: [[0, 5], [0, 6]] }))).toBeNull();
+    expect(hf.parseHeadForm(JSON.stringify({ ...form, cranium: [...form.cranium].reverse() }))).toBeNull();
+    // one that wouldn't meet the lips, a neck too short for the mouth's rows, a face plane behind the head
+    expect(hf.parseHeadForm(JSON.stringify({ ...form, neckFront: form.neckFront.map(([x, y]) => [x, y + 2]) }))).toBeNull();
+    expect(hf.parseHeadForm(JSON.stringify({ ...form, cranium: form.cranium.map(([x, y]) => [x, Math.max(y, 1)]) }))).toBeNull();
+    expect(hf.parseHeadForm(JSON.stringify({ ...form, plane: [[3.4, -20], [16.1, -20]] }))).toBeNull();
+    const parsed = hf.parseHeadForm(JSON.stringify(form));
+    expect(parsed).not.toBeNull();
+    const plain = { male: wear("male").rig.rest.slice(), female: wear("female").rig.rest.slice() };
+    hf.setHeadForm(parsed);
+    try {
+      // the female head isn't touched; the male one is
+      expect(wear("female").rig.rest).toEqual(plain.female);
+      const w = wear("male"), { rig } = w;
+      expect(rig.rest).not.toEqual(plain.male);
+      for (let i = 0; i < rig.rest.length; i++) expect(Number.isFinite(rig.rest[i])).toBe(true);
+      // closed as the template's: the only open edges are the lips' cut
+      const open = openEdges(rig), pairs = lipPairs(rig), cut = new Set(pairs.flat());
+      expect(pairs.length).toBeGreaterThan(2);
+      expect(open.length).toBe(2 * (pairs.length + 1));
+      expect(open.every(([a, b]) => cut.has(a) || cut.has(b))).toBe(true);
+      // closed, wide open, rounded and pushed forward, spread: the lips part only as far as the mouth opens
+      let top = -Infinity;
+      for (let i = rig.bodyVertices; i < rig.n; i++) top = Math.max(top, rig.rest[3 * i + 1]);
+      const crown = [...Array(rig.n).keys()].filter((i) => i >= rig.bodyVertices && rig.rest[3 * i + 1] > top - 6);
+      for (const a of [{ jaw: 0, lipAp: 0 }, { jaw: 2.2, lipAp: 2.4 }, { jaw: 0.4, lipAp: 0.3, lipProt: 1, lipWidth: -1 }, { jaw: 0.6, lipAp: 0.8, lipWidth: 1 }]) {
+        const { base, out } = frame(w, M.pose.neutral(), { ...M.REST_ARTIC, ...a });
+        for (let i = 0; i < out.length; i++) expect(Number.isFinite(out[i])).toBe(true);
+        expect(maxMove(base, out, crown)).toBeLessThan(1e-4);
+        const gap = Math.max(...pairs.map(([u, l]) => Math.hypot(out[3 * u] - out[3 * l], out[3 * u + 1] - out[3 * l + 1], out[3 * u + 2] - out[3 * l + 2])));
+        expect(gap).toBeLessThan(a.lipAp + a.jaw + 1.5);
+        // and they do part when the mouth opens (a cut laid on one lip only would stay shut)
+        if (a.lipAp > 1) expect(gap).toBeGreaterThan(1);
+      }
+    } finally {
+      hf.setHeadForm(null);
+    }
+    expect(wear("male").rig.rest).toEqual(plain.male);
+  });
+
+  test("a measured skin (headForm.ts version 2: rings by height and a warp) is worn the same way: closed, its lips' cut holding", async () => {
+    const hf = await import("../src/ui/render/headForm.ts");
+    // a made-up measured head: elliptic rings between a front and a back outline, polar about cx
+    const front: [number, number][] = [[-4.6, 3.0], [0, 3.6], [3, 6.0], [5.6, 6.6], [8, 6.9], [10.4, 6.9], [11.6, 9.0], [13.5, 8.0], [17, 7.6], [20.5, 5.0], [22.5, 1.5]];
+    const back: [number, number][] = [[-4.6, -9.0], [6, -9.6], [12, -10.6], [17, -9.8], [20.5, -7.0], [22.5, -2.5]];
+    const half: [number, number][] = [[-4.6, 5.4], [4, 6.0], [10, 7.2], [16, 7.6], [20.5, 6.2], [22.5, 2.5]];
+    const at = (t: [number, number][], y: number) => {
+      if (y <= t[0][0]) return t[0][1];
+      for (let i = 1; i < t.length; i++) if (y <= t[i][0]) return t[i - 1][1] + ((t[i][1] - t[i - 1][1]) * (y - t[i - 1][0])) / (t[i][0] - t[i - 1][0]);
+      return t[t.length - 1][1];
+    };
+    const NA = 49, cx = -1.5, y0 = -4.6, dy = 0.5, r: number[][] = [];
+    for (let y = y0; y <= 22.5 + 1e-9; y += dy) {
+      const F = at(front, y), B = at(back, y), b = at(half, y), xm = (F + B) / 2, a = (F - B) / 2, row: number[] = [];
+      for (let j = 0; j < NA; j++) {
+        // the ray from (cx, 0) at angle phi (0 back, pi front) to the ellipse
+        const phi = (j / (NA - 1)) * Math.PI, dx = -Math.cos(phi), dz = Math.sin(phi), ox = cx - xm;
+        const A = (dx / a) ** 2 + (dz / b) ** 2, Bq = (2 * ox * dx) / a ** 2, Cq = (ox / a) ** 2 - 1;
+        row.push(+((-Bq + Math.sqrt(Bq * Bq - 4 * A * Cq)) / (2 * A)).toFixed(4));
+      }
+      r.push(row);
+    }
+    const outline = (t: [number, number][], from: number, to: number) => {
+      const o: [number, number][] = [];
+      for (let y = from; y <= to + 1e-9; y += 0.5) o.push([at(t, y), y]);
+      return o;
+    };
+    const form = {
+      version: 2,
+      neckFront: [...outline(front, -4.6, 5.0), [6.61, 5.6]], face: [[6.86, 10.4], ...outline(front, 10.9, 22.5)], cranium: outline(back, -4.6, 22.5).reverse(),
+      width: half, widest: [[-4.6, 0.5], [23, 0.5]], plane: [[3.4, 6.0], [16.1, 7.0]], pf: [[-4.6, 2.2], [23, 2.2]], pb: [[-4.6, 2.2], [23, 2.2]],
+      eye: [5.2, 15.0], eyeZ: 3.0, grow: [0, 0, 0],
+      rings: { y0, dy, cx, r, bare: {} },
+      warp: { centers: [[0, 0], [1, 0], [0, 1]], w: [[0, 0], [0, 0], [0, 0]], a: [[0, 0], [1, 0], [0, 1]] },
+    };
+    const parsed = hf.parseHeadForm(JSON.stringify(form));
+    expect(parsed?.version).toBe(2);
+    expect(hf.parseHeadForm(JSON.stringify({ ...form, rings: { ...form.rings, r: r.map((row, i) => (i === 3 ? row.slice(1) : row)) } }))).toBeNull();
+    const plain = wear("male").rig.rest.slice();
+    hf.setHeadForm(parsed);
+    try {
+      const w = wear("male"), { rig } = w;
+      expect(rig.rest).not.toEqual(plain);
+      for (let i = 0; i < rig.rest.length; i++) expect(Number.isFinite(rig.rest[i])).toBe(true);
+      const open = openEdges(rig), pairs = lipPairs(rig), cut = new Set(pairs.flat());
+      expect(pairs.length).toBeGreaterThan(2);
+      expect(open.length).toBe(2 * (pairs.length + 1));
+      expect(open.every(([a, b]) => cut.has(a) || cut.has(b))).toBe(true);
+      for (const a of [{ jaw: 0, lipAp: 0 }, { jaw: 2.2, lipAp: 2.4 }, { jaw: 0.4, lipAp: 0.3, lipProt: 1, lipWidth: -1 }]) {
+        const { out } = frame(w, M.pose.neutral(), { ...M.REST_ARTIC, ...a });
+        for (let i = 0; i < out.length; i++) expect(Number.isFinite(out[i])).toBe(true);
+        const gap = Math.max(...pairs.map(([u, l]) => Math.hypot(out[3 * u] - out[3 * l], out[3 * u + 1] - out[3 * l + 1], out[3 * u + 2] - out[3 * l + 2])));
+        expect(gap).toBeLessThan(a.lipAp + a.jaw + 1.5);
+        if (a.lipAp > 1) expect(gap).toBeGreaterThan(1);
+      }
+    } finally {
+      hf.setHeadForm(null);
+    }
   });
 
   test("the words at a worn head's mouth are sized by the head's scale on screen whichever way the body faces (the camera's right was added in the head's frame: faced along the stage's z, it measured next to nothing)", () => {

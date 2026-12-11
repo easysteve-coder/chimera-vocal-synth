@@ -31,6 +31,7 @@
  *  Text truncated with an ellipsis or a line clamp is reported as a warning, not an error.
  *
  * Usage: bun tools/layout-lint.ts [--url http://...] [--out out/layout] [--only 1440x900] [--mode play|duet]
+ *        [--plate] (every view in the "Old plate" look) [--chrome] (the installed Chrome, not Playwright's)
  * Without --url it starts its own Vite dev server (build the wasm first: bun run wasm).
  * Screenshots of every failing view are saved under --out.
  */
@@ -262,6 +263,10 @@ function hookCanvasText() {
     return (!f || (f[0] === c.width && f[1] === c.height)) && Math.abs(sx - sy) <= 0.01 * Math.max(sx, sy);
   };
   Object.assign(window, { __canvasFresh: fresh, __canvasesFresh: () => [...log.keys()].every((c) => !c.isConnected || fresh(c)) });
+  const restart = (c: HTMLCanvasElement) => {
+    log.set(c, []);
+    frames.set(c, [c.width, c.height]);
+  };
   const P = CanvasRenderingContext2D.prototype;
   for (const name of ["fillRect", "clearRect"] as const) {
     const orig = P[name];
@@ -270,12 +275,15 @@ function hookCanvasText() {
       const t = this.getTransform(), c = this.canvas;
       const x0 = Math.min(t.a * x, t.a * (x + w)) + t.e, y0 = Math.min(t.d * y, t.d * (y + h)) + t.f;
       const x1 = Math.max(t.a * x, t.a * (x + w)) + t.e, y1 = Math.max(t.d * y, t.d * (y + h)) + t.f;
-      if (x0 <= 0 && y0 <= 0 && x1 >= c.width && y1 >= c.height) {
-        log.set(c as HTMLCanvasElement, []);
-        frames.set(c as HTMLCanvasElement, [c.width, c.height]);
-      }
+      if (x0 <= 0 && y0 <= 0 && x1 >= c.width && y1 >= c.height) restart(c as HTMLCanvasElement);
     };
   }
+  // the plate's paper is copied in whole ("copy" replaces every pixel, wherever the image lands)
+  const draw = P.drawImage as (this: CanvasRenderingContext2D, ...a: unknown[]) => void;
+  P.drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
+    draw.apply(this, a);
+    if (this.globalCompositeOperation === "copy") restart(this.canvas as HTMLCanvasElement);
+  } as typeof P.drawImage;
   const fill = P.fillText;
   P.fillText = function (this: CanvasRenderingContext2D, text: string, x: number, y: number, maxWidth?: number) {
     fill.call(this, text, x, y, maxWidth as number);
@@ -335,7 +343,8 @@ async function main() {
   // WebGL for the 3D face: the GPU through Metal on a Mac; elsewhere SwiftShader, which draws on the
   // CPU (it took 6-15x the CPU time on an M4 for the same report, enough to stall the machine)
   const gl = process.platform === "darwin" ? ["--use-angle=metal", "--ignore-gpu-blocklist"] : ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"];
-  const browser = await chromium.launch({ headless: true, args: ["--autoplay-policy=no-user-gesture-required", ...gl] });
+  const plate = process.argv.includes("--plate");
+  const browser = await chromium.launch({ headless: true, channel: process.argv.includes("--chrome") ? "chrome" : undefined, args: ["--autoplay-policy=no-user-gesture-required", ...gl] });
   let errors = 0, warnings = 0, views = 0;
   for (const { w, h, fit } of viewports as { w: number; h: number; fit?: boolean }[]) {
     const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 1 });
@@ -442,6 +451,7 @@ async function main() {
     }
     await page.waitForSelector(".load", { timeout: 15000 });
     if (!plugin) await page.getByRole("button", { name: /^Stop$/ }).click();
+    if (plate) await page.locator(".view-toggles .toggle", { hasText: "Old plate" }).click();
     for (const m of modes) {
       await mode(m);
       await check(`${m} (running)`);

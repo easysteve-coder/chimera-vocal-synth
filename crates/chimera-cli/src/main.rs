@@ -10,7 +10,7 @@ mod js;
 mod render;
 mod wav;
 
-use chimera::anatomy::human::{BODY_CHILD, BODY_FEMALE, BODY_MALE, BodyMix, HumanBody};
+use chimera::anatomy::human::{BodyMix, HumanBody};
 use chimera::phonetics::syllables::Lang;
 use std::process::ExitCode;
 
@@ -64,23 +64,26 @@ impl Ctx {
 }
 
 /// The body for a name (`male`, `female`, `child`).
+///
+/// `CHIMERA_THROAT=<cm>` lengthens its pharynx as the app's Throat control does (`BodyMix::throat`).
 pub fn body(name: &str) -> Result<HumanBody, String> {
-    match name {
-        "male" => Ok(BODY_MALE),
-        "female" => Ok(BODY_FEMALE),
-        "child" => Ok(BODY_CHILD),
-        _ => Err(format!("unknown body {name:?}; have male, female, child")),
-    }
+    Ok(body_mix(name)?.body())
 }
 
-/// The app's body mix for a body preset (female 0..1, child 0..1), as `src/ui/body.ts` PRESETS.
+/// The app's body mix for a body preset (female 0..1, child 0..1), as `src/ui/body.ts` PRESETS,
+/// with the throat from `CHIMERA_THROAT` (cm, 0 when unset).
 pub fn body_mix(name: &str) -> Result<BodyMix, String> {
-    match name {
-        "male" => Ok(BodyMix::new(0.0, 0.0)),
-        "female" => Ok(BodyMix::new(1.0, 0.0)),
-        "child" => Ok(BodyMix::new(0.0, 1.0)),
-        _ => Err(format!("unknown body {name:?}; have male, female, child")),
-    }
+    let throat = match std::env::var("CHIMERA_THROAT") {
+        Ok(t) => t.parse::<f64>().map_err(|_| format!("CHIMERA_THROAT={t:?} is not a number of cm"))?,
+        Err(_) => 0.0,
+    };
+    let (f, c) = match name {
+        "male" => (0.0, 0.0),
+        "female" => (1.0, 0.0),
+        "child" => (0.0, 1.0),
+        _ => return Err(format!("unknown body {name:?}; have male, female, child")),
+    };
+    Ok(BodyMix::with_throat(f, c, throat))
 }
 
 /// `<out>.wav` for an output stem (a trailing `.wav` is accepted too).

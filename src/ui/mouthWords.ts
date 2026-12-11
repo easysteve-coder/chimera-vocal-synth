@@ -63,7 +63,7 @@ export function mouthWords(
     // below the neck, and fall away downwards
     const below = ahead < 60;
     const base = Math.max(26, Math.min(64, r.pxPerCm * 1.7));
-    const by = Math.min(h - 14, ly + r.pxPerCm * 18);
+    const by = Math.min(r.wordFloor ?? h - 14, ly + r.pxPerCm * 18);
     let newestUnder = below;
     for (const { word: wd, left } of trail) {
       const age = left === null ? 0 : clock - left;
@@ -84,6 +84,11 @@ export function mouthWords(
         const half = labelWidth(ctx, text, o) / 2;
         label(ctx, text, Math.min(w - 8 - half, Math.max(8 + half, lx)), by + age * 120, { ...o, align: "center" });
       } else label(ctx, text, x0 + side * age * 240, ly + size * 0.36 - age * 200, { ...o, align: side > 0 ? "left" : "right" });
+      // the word being said now: the plate's names make room for it
+      if (left === null) {
+        const tw = labelWidth(ctx, text, o);
+        r.keepClear?.(under ? { x0: lx - tw / 2, x1: lx + tw / 2, y0: by - size, y1: by + size * 0.3 } : { x0: side > 0 ? x0 : x0 - tw, x1: side > 0 ? x0 + tw : x0, y0: ly - size * 0.6, y1: ly + size * 0.5 });
+      }
     }
     if (!newestUnder && trail[trail.length - 1].left === null) seg(ctx, lx + side * 10, ly, x0 - side * 10, ly, color, 1, { dash: [2, 5], alpha: 0.7 });
   };

@@ -4,6 +4,8 @@
  * slots: each screen maps its own four controls onto them and draws what they move in the same
  * colour. CSS mirrors these as custom properties in styles.css.
  */
+import { theme } from "./theme.ts";
+
 export const V = {
   blue: "#4fb6f2",
   blueMid: "#3487c4",
@@ -35,8 +37,8 @@ export function mix(hex: string, to: string, u: number): string {
   const ch = (s: number) => Math.round(((a >> s) & 255) * (1 - u) + ((b >> s) & 255) * u);
   return "#" + [16, 8, 0].map((s) => ch(s).toString(16).padStart(2, "0")).join("");
 }
-/** the whitish core of a bright beam in this colour */
-export const core = (hex: string): string => mix(hex, "#ffffff", 0.55);
+/** the whitish core of a bright beam in this colour (ink has none: on a plate it stays itself) */
+export const core = (hex: string): string => (theme.plate ? hex : mix(hex, "#ffffff", 0.55));
 
 const HEAT: [number, string][] = [[0, "#3a2408"], [0.35, "#c9822a"], [0.6, "#ffb340"], [0.82, "#ffe39a"], [1, "#fff8ec"]];
 /** sound level 0..1 → dim amber → amber → pale yellow → white */

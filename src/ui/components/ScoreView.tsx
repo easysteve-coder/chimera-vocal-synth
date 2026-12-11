@@ -4,6 +4,7 @@ import { engine } from "../../audio/AudioEngine.ts";
 import { currentPlan, onPlan, type SpokenPlan } from "../speech.ts";
 import { activation, type Gesture } from "../../wasm/engine.ts";
 import { core, mix, TEXT, V } from "../colors.ts";
+import { CHART, theme } from "../theme.ts";
 import { beam, beamPts, blockLineH, label, LABEL_MIN, labelBlock, type LabelOpts, labelWidth, type Pt, seg, wrapLabel } from "../render/vector.ts";
 
 /** rows of the score, coloured like the articulators on the face (lips pink, tongue green, soft palate white, glottis amber) */
@@ -56,7 +57,7 @@ export function ScoreView() {
       const msg = "SPEAK SOMETHING TO SEE ITS GESTURES: WHICH ARTICULATOR MOVES, WHEN, AND HOW THEY OVERLAP.";
       const cy = (top + bottom) / 2;
       const bh = wrapLabel(ctx, msg, right - left - 16, { size: LABEL_MIN, ls: 0.12 }).length * blockLineH(10) + 8;
-      ctx.fillStyle = "#000";
+      ctx.fillStyle = theme.plate ? CHART : "#000";
       ctx.fillRect(left, cy - bh / 2, right - left, bh);
       labelBlock(ctx, msg, left + 8, cy, right - left - 16, { size: LABEL_MIN, color: TEXT.secondary, ls: 0.12 });
       return;
@@ -98,7 +99,10 @@ export function ScoreView() {
       const pts: Pt[] = f0s.map((q) => [X(q.t), yb - ((q.f - fmin) / Math.max(1, fmax - fmin)) * (yb - ya)]);
       beamPts(ctx, pts, V.amber, 1.3);
       const lastP = pts[pts.length - 1];
-      label(ctx, `${Math.round(f0s[f0s.length - 1].f)} HZ`, lastP[0] + 6, lastP[1] + 3, { size: LABEL_MIN, color: core(V.amber), weight: "m", ls: 0.1 });
+      // beside the contour's end, or before it where the end is too near the right edge
+      const hz = `${Math.round(f0s[f0s.length - 1].f)} HZ`, ho = { size: LABEL_MIN, color: core(V.amber), weight: "m" as const, ls: 0.1 };
+      const after = lastP[0] + 6 + labelWidth(ctx, hz, ho) <= w - 4;
+      label(ctx, hz, after ? lastP[0] + 6 : lastP[0] - 6, lastP[1] + 3, { ...ho, align: after ? "left" : "right" });
     }
     // segments along the bottom
     let lastRight = -Infinity;

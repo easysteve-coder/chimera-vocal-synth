@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useState } from "react";
-import { useStore } from "./store.ts";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { headForm, headFormRefused, headFormWorn, offerHeadForm, onHeadForm, wearHeadForm } from "./render/headForm.ts";
+import { useStore, type HeadParts } from "./store.ts";
 import { engine } from "../audio/AudioEngine.ts";
 import { inPlugin } from "../audio/pluginBridge.ts";
 import { AnatomyView } from "./components/AnatomyView.tsx";
@@ -8,6 +9,7 @@ import { Stroboscope } from "./components/Stroboscope.tsx";
 import { SpectrumView } from "./components/SpectrumView.tsx";
 import { VowelMap } from "./components/VowelMap.tsx";
 import { VoiceControls } from "./components/VoiceControls.tsx";
+import { ThroatControl } from "./components/ThroatControl.tsx";
 import { Keys, MidiButton } from "./components/Keys.tsx";
 import { ActionBar, PrimaryButton } from "./components/ActionBar.tsx";
 import { Segmented, Toggle } from "./components/Controls.tsx";
@@ -18,6 +20,7 @@ import { CreatureView } from "./components/CreatureView.tsx";
 import { BeatboxRight, BeatOverlay, beatInfo, beatSlots } from "./components/BeatboxPanel.tsx";
 import { SingRight, singInfo, singWords } from "./components/SingPanel.tsx";
 import type { Mode } from "./store.ts";
+import { theme } from "./theme.ts";
 import type { BodyName } from "../worklet/protocol.ts";
 import { BodyPad } from "./components/BodyPad.tsx";
 import { ResizeGrip } from "./components/ResizeGrip.tsx";
@@ -116,12 +119,77 @@ function ViewToggles() {
   return (
     <div className="view-toggles">
       {!bestiary && <Toggle label="3D" checked={view.threeD} onChange={(v) => setView({ threeD: v })} />}
-      {!bestiary && !view.threeD && <Toggle label="Old plate" checked={view.plate} onChange={(v) => setView({ plate: v })} />}
+      {!bestiary && <Toggle label="Old plate" checked={view.plate} onChange={(v) => setView({ plate: v })} />}
       <Toggle label="Sound pressure" checked={view.pressure} onChange={(v) => setView({ pressure: v })} />
       {!bestiary && <Toggle label="Airflow" checked={view.particles} onChange={(v) => setView({ particles: v })} />}
       <Toggle label={bestiary ? "Labels" : "Measurements"} checked={view.calipers} onChange={(v) => setView({ calipers: v })} />
       {!bestiary && <Toggle label="Grid" checked={view.grid} onChange={(v) => setView({ grid: v })} />}
+      {!bestiary && <MyHead />}
+      {!bestiary && view.threeD && <PartToggles />}
     </div>
+  );
+}
+
+/** a head measured from one person (render/headForm.ts), dropped onto the page as a JSON file: worn
+ *  by the adult male body; the switch shows it or the template's head (it appears once one is kept) */
+function MyHead() {
+  const kept = useSyncExternalStore(onHeadForm, () => !!headForm());
+  const worn = useSyncExternalStore(onHeadForm, headFormWorn);
+  const refused = useSyncExternalStore(onHeadForm, headFormRefused);
+  const male = useStore((s) => s.body.female === 0 && s.body.child === 0);
+  if (refused) return <span className="head-refused" role="status">{refused}</span>;
+  if (!kept || !male) return null;
+  return <Toggle label="My head" checked={worn} onChange={wearHeadForm} />;
+}
+
+/** a head form's JSON file dropped anywhere on the page is kept and worn (other drops pass by) */
+function useHeadFormDrop() {
+  useEffect(() => {
+    // any file may be dragged over (its type is often unknown then); a drop is judged by its name and text
+    const over = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    const drop = (e: DragEvent) => {
+      if (!e.dataTransfer?.types.includes("Files")) return;
+      e.preventDefault();
+      const f = [...e.dataTransfer.files].find((x) => x.name.toLowerCase().endsWith(".json") && x.size < 200_000);
+      if (!f) return;
+      f.text().then(offerHeadForm, () => offerHeadForm(""));
+    };
+    window.addEventListener("dragover", over);
+    window.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragover", over);
+      window.removeEventListener("drop", drop);
+    };
+  }, []);
+}
+
+const PART_LABELS: [keyof HeadParts, string][] = [
+  ["skin", "Skin"],
+  ["face", "Face"],
+  ["jaw", "Jaw"],
+  ["skull", "Skull"],
+  ["brain", "Brain"],
+  ["spine", "Spine"],
+  ["ears", "Ears"],
+  ["inside", "Inside"],
+];
+
+/** The 3D head's parts, each shown or left out (to see what's behind it). */
+function PartToggles() {
+  const parts = useStore((s) => s.view.parts);
+  const surfaces = useStore((s) => s.view.surfaces ?? true);
+  const cut = useStore((s) => s.view.cut ?? true);
+  const setView = useStore((s) => s.setView);
+  return (
+    <span className="part-toggles" role="group" aria-label="Parts of the head shown">
+      <Toggle label="Surfaces" checked={surfaces} onChange={(v) => setView({ surfaces: v })} />
+      {surfaces && <Toggle label="Cut" checked={cut} onChange={(v) => setView({ cut: v })} />}
+      {PART_LABELS.map(([key, name]) => (
+        <Toggle key={key} label={name} checked={parts[key]} onChange={(v) => setView({ parts: { ...parts, [key]: v } })} />
+      ))}
+    </span>
   );
 }
 
@@ -134,7 +202,7 @@ function BodyControl() {
       <Segmented<BodyName>
         label="Body"
         value={presetOf(body)}
-        onChange={(b) => setBody(PRESETS[b])}
+        onChange={(b) => setBody({ ...body, ...PRESETS[b] })}
         options={[
           { value: "male", label: "Male" },
           { value: "female", label: "Female" },
@@ -142,6 +210,7 @@ function BodyControl() {
         ]}
       />
       <BodyPad />
+      <ThroatControl />
     </div>
   );
 }
@@ -218,8 +287,16 @@ export function App() {
 
 function Wall() {
   const mode = useStore((s) => s.mode);
+  // the plate's look for the whole wall, not just the head (theme.ts); the bestiary has no
+  // plate (nor its switch)
+  const plate = useStore((s) => !!s.view.plate && s.mode !== "bestiary");
+  useHeadFormDrop();
+  useEffect(() => {
+    theme.plate = plate;
+    document.documentElement.dataset.theme = plate ? "plate" : "vector";
+  }, [plate]);
   return (
-    <div className={`app text-colors mode-${mode}${inPlugin ? " in-plugin" : ""}`}>
+    <div className={`app text-colors mode-${mode}${inPlugin ? " in-plugin" : ""}${plate ? " theme-plate" : ""}`}>
       <TopBar />
       <main className={`wall wall-${mode}`}>
         <LeftScreen />

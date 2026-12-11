@@ -51,6 +51,17 @@ interface SingState {
   /** the plugin's timing: false sings ahead of the track's time (a consonant lands before the
    *  beat; the host compensates the latency), true sounds each note the moment it is played */
   live: boolean;
+  /** the plugin's Legato (0..1): how long a gap between two notes is sung through, as if the keys
+   *  had overlapped */
+  legato: number;
+  /** the plugin's envelopes (s): a held vowel's vibrato comes in after its delay, over its rise;
+   *  the ways of singing switched on in `envStyles` (whisper, falsetto, belt, scream, chaos,
+   *  growl) wait at 0 from each new note, then rise to their dials */
+  vibratoDelay: number;
+  vibratoRise: number;
+  envDelay: number;
+  envRise: number;
+  envStyles: boolean[];
   /** the tune Sing sings the words to (a TUNES id) */
   tune: string;
   /** the tune's tempo, as a multiple of its own */
@@ -66,6 +77,9 @@ interface SingState {
   setCursor: (i: number) => void;
   setVibrato: (cents: number) => void;
   setLive: (on: boolean) => void;
+  setLegato: (v: number) => void;
+  setEnvelope: (patch: Partial<Pick<SingState, "vibratoDelay" | "vibratoRise" | "envDelay" | "envRise">>) => void;
+  setEnvStyle: (i: number, on: boolean) => void;
   setTune: (id: string) => void;
   setTempo: (x: number) => void;
   setKey: (semitones: number) => void;
@@ -99,6 +113,12 @@ const atLoad = kept();
 /** the player's words and their language while a demo song's are in the lyrics */
 let ownWords: { lyrics: string; lang: Lang } | null = null;
 
+/** The host parameter behind each envelope time. */
+export const ENVELOPE_PARAMS = { vibratoDelay: "vibrato_delay", vibratoRise: "vibrato_rise", envDelay: "env_delay", envRise: "env_rise" } as const;
+/** The host switches putting each way of singing under the envelope, in `envStyles` order. */
+export const ENV_STYLE_PARAMS = ["env_whisper", "env_falsetto", "env_belt", "env_scream", "env_chaos", "env_growl"];
+export const ENV_STYLE_NAMES = ["Whisper", "Falsetto", "Belt", "Scream", "Chaos", "Growl"];
+
 export const useSing = create<SingState>((set, get) => ({
   lyrics: atLoad.lyrics,
   lang: atLoad.lang,
@@ -106,6 +126,12 @@ export const useSing = create<SingState>((set, get) => ({
   cursor: 0,
   vibrato: 35,
   live: false,
+  legato: 0.5,
+  vibratoDelay: 0,
+  vibratoRise: 0.3,
+  envDelay: 0,
+  envRise: 0,
+  envStyles: [false, false, false, true, true, true],
   tune: atLoad.tune,
   tempo: atLoad.tempo,
   key: atLoad.key,
@@ -148,6 +174,24 @@ export const useSing = create<SingState>((set, get) => ({
   setLive: (on) => {
     set({ live: on });
     if (inPlugin) setParam("live", on);
+  },
+  setLegato: (v) => {
+    set({ legato: v });
+    if (inPlugin) setParam("legato", v);
+  },
+  setEnvelope: (patch) => {
+    set(patch);
+    if (!inPlugin) return;
+    for (const [key, id] of Object.entries(ENVELOPE_PARAMS)) {
+      const v = patch[key as keyof typeof patch];
+      if (v !== undefined) setParam(id, v);
+    }
+  },
+  setEnvStyle: (i, on) => {
+    const envStyles = get().envStyles.slice();
+    envStyles[i] = on;
+    set({ envStyles });
+    if (inPlugin) setParam(ENV_STYLE_PARAMS[i], on);
   },
   setTune: (id) => {
     const words = TUNES.find((t) => t.id === id)?.lyrics;

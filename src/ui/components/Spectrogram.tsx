@@ -3,6 +3,7 @@ import { usePhosphor } from "../usePhosphor.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { useStore } from "../store.ts";
 import { TEXT, V, mix } from "../colors.ts";
+import { CHART, theme } from "../theme.ts";
 import { beam, label, LABEL_MIN, seg } from "../render/vector.ts";
 
 const FMIN = 60, FMAX = 12000;
@@ -67,7 +68,7 @@ export function Spectrogram() {
       fill.closePath();
       ctx.save();
       ctx.globalCompositeOperation = "source-over";
-      ctx.fillStyle = "#000";
+      ctx.fillStyle = theme.plate ? CHART : "#000";
       ctx.fill(fill);
       ctx.restore();
       const fade = 1 - age / SLICES;

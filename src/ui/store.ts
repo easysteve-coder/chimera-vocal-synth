@@ -33,9 +33,35 @@ export interface ViewOptions {
   calipers: boolean;
   /** the face screen shows the head in 3D (turn it with the pointer; no handles) */
   threeD: boolean;
-  /** the 2D face as a plate from an old anatomy book: ink on paper, the parts named in Latin */
+  /** the face as a plate from an old anatomy book: ink on paper (in 2D the parts named in Latin) */
   plate: boolean;
+  /** the 3D head's parts shown (false: left out, to see what's behind) */
+  parts: HeadParts;
+  /** the 3D head's parts as shaded surfaces (off: the wireframe alone) */
+  surfaces?: boolean;
+  /** the surfaces cut open down the middle, the near half taken away, so the midline shows */
+  cut?: boolean;
 }
+
+/** The parts of the 3D head that can be left out. */
+export interface HeadParts {
+  /** the skin: its wireframe and its profile on the midline */
+  skin: boolean;
+  /** the eyes, the nose and the lips */
+  face: boolean;
+  /** the jaw and the teeth */
+  jaw: boolean;
+  /** the skull's section */
+  skull: boolean;
+  brain: boolean;
+  /** the cervical spine */
+  spine: boolean;
+  ears: boolean;
+  /** the airway and what moves it: tongue, soft palate, epiglottis, larynx, the nose's cavity */
+  inside: boolean;
+}
+
+export const ALL_PARTS: Readonly<HeadParts> = { skin: true, face: true, jaw: true, skull: true, brain: true, spine: true, ears: true, inside: true };
 
 interface State {
   started: boolean;
@@ -174,7 +200,7 @@ export const useStore = create<State>((set, get) => ({
   volume: 0.8,
   hold: false,
   heldNotes: [],
-  view: { pressure: true, particles: true, grid: false, calipers: true, threeD: false, plate: false },
+  view: { pressure: true, particles: true, grid: false, calipers: true, threeD: false, plate: false, parts: { ...ALL_PARTS }, surfaces: true, cut: true },
   // the app opens on Sing: hearing a song is the quickest way in (the plugin opens there too)
   mode: "sing",
   setMode: (m) => {

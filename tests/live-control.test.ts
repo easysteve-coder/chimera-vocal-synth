@@ -29,8 +29,8 @@ describe("worklet ordering", () => {
       x.engine_score_json(h);
       return JSON.parse(fromUtf8(new Uint8Array(x.memory.buffer, x.chimera_result_ptr(), x.chimera_result_len()))).length;
     };
-    const body = () => ({ female: x.engine_body_female(h), child: x.engine_body_child(h) });
-    const FEMALE = { female: 1, child: 0 }, MALE = { female: 0, child: 0 }, CHILD = { female: 0, child: 1 };
+    const body = () => ({ female: x.engine_body_female(h), child: x.engine_body_child(h), throat: x.engine_body_throat(h) });
+    const FEMALE = { female: 1, child: 0, throat: 0 }, MALE = { female: 0, child: 0, throat: 0 }, CHILD = { female: 0, child: 1, throat: 0 };
 
     const breath = { t0: 0, t1: 1, rampIn: 0.04, rampOut: 0.05, strength: 1, targets: { breath: 1 }, label: "breath" };
     send({ type: "body", body: FEMALE });
@@ -49,6 +49,11 @@ describe("worklet ordering", () => {
     block();
     expect(body()).toEqual(MALE);
     expect(scoreSize()).toBe(0);
+    // a longer throat is a new voice too, and the worklet reports it back
+    send({ type: "body", body: { ...MALE, throat: 1.2 } });
+    block();
+    expect(body()).toEqual({ ...MALE, throat: 1.2 });
+    expect(posted.filter((m) => m.type === "ready").at(-1)?.body).toEqual({ ...MALE, throat: 1.2 });
 
     // three full-size schedules, then a stop: the stop comes after all three
     const big = Array.from({ length: 4000 }, (_, i) => ({ ...breath, t0: 1 + i * 1e-3, t1: 1.5 + i * 1e-3, label: `g${i}` }));

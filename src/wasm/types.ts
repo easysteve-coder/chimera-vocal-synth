@@ -51,6 +51,8 @@ export interface HumanArtic {
 export interface BodyMix {
   female: number;
   child: number;
+  /** the pharynx's extra length (cm; + = a lower-set larynx), as the engine's BodyMix::throat; 0 if left out */
+  throat?: number;
 }
 
 export interface HumanBody {

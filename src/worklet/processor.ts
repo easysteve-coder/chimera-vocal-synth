@@ -75,7 +75,7 @@ class ChimeraProcessor extends AudioWorkletProcessor {
   }
 
   private body(): BodyMix {
-    return { female: this.x.engine_body_female(this.h), child: this.x.engine_body_child(this.h) };
+    return { female: this.x.engine_body_female(this.h), child: this.x.engine_body_child(this.h), throat: this.x.engine_body_throat(this.h) };
   }
 
   private postReady(): void {
@@ -105,7 +105,7 @@ class ChimeraProcessor extends AudioWorkletProcessor {
     const x = this.x, h = this.h;
     switch (m.type) {
       case "body":
-        x.engine_set_body(h, m.body.female, m.body.child);
+        x.engine_set_body(h, m.body.female, m.body.child, m.body.throat ?? 0);
         this.postReady();
         break;
       case "artic": {

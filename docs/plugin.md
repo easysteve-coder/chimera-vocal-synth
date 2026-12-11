@@ -235,10 +235,32 @@ the next note's start. Note timing isn't affected.
 Not handled: the same pitch held on two channels is one key (the first note-off ends it), RPN 0 and
 6 (the note bend range is fixed at 48), the upper zone, CLAP note expressions.
 
+## Legato and envelopes
+
+**Legato** (Sing, 0–100 %, default 50 %; a project from before it loads at 0). A key pressed while
+another is down always sings legato: the held syllable's coda goes straight into the next onset,
+with no breath between. The dial makes a gap between two notes count as an overlap too, up to
+150 ms at 100 % (`LEGATO_BRIDGE`), and a key struck again on the same pitch counts the same way.
+While the host plays, the note that bridges a gap is heard before the note-off is due (the gap is
+shorter than `SING_LATENCY`), so the note-off waits for it and a phrase's last note still ends on
+time. Played in (host stopped, or Live timing) nothing says whether a note follows: a released key
+holds for the gap the dial bridges, and a phrase's last note ends up to that much later. The dial
+also sings the consonants shorter, down to half their sung length at 100 %, and a consonant the
+coda ends on and the next onset starts with once (silhouet-to: one t).
+
+**Envelopes.** In Sing, the vibrato on a held vowel starts growing Vibrato Delay after the vowel
+and is full Vibrato Rise later (defaults 0 and 300 ms for a new instance; −80 and 300 ms, full
+220 ms into the vowel, is how it always bloomed, and a project from before them loads that, as the
+website's songs sing it). Play uses the vibrato depth as it is. In Sing and Play, the ways of singing switched on for the
+envelope (Envelope Scream, Chaos and Growl on by default, Whisper, Falsetto and Belt off) wait at 0
+for Style Delay from each new note, then rise to their dials over Style Rise. A legato note does
+not start the envelope again. Delay and rise at 0 (the default) leave the dials as they are.
+
 ## State
 
 Host parameters (automatable): output gain, vibrato depth and rate, breath, pressed, bright,
-breathy, rough, fry, glide, ring, restart lyrics, MPE. IDs are permanent once released.
+breathy, rough, fry, glide, ring, restart lyrics, MPE, legato, the vibrato's and the styles' delay
+and rise, and the six envelope switches. IDs are permanent once released.
 
 Everything else is one `#[persist]` JSON field, `Settings`: lyrics, body, mode, posture (the
 articulators changed from neutral, and `tip_free`), voiced, the Play-mode pitch, the start syllable,

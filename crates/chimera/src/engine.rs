@@ -106,7 +106,7 @@ impl Engine {
     /// new body's default), posture, breath. Allocates (a new airway network).
     pub fn set_body(&mut self, body: impl Into<BodyMix>) -> VoiceInfo {
         let body: BodyMix = body.into();
-        let mut next = Self::make_voice(self.sample_rate, BodyMix::new(body.female, body.child));
+        let mut next = Self::make_voice(self.sample_rate, body.clamped());
         self.install_voice(&mut next, body)
     }
 
@@ -115,7 +115,7 @@ impl Engine {
     /// some of its buffers.
     pub fn prepare_voice(sample_rate: f64, body: impl Into<BodyMix>) -> Box<HumanVoice> {
         let body: BodyMix = body.into();
-        let mut voice = Box::new(Self::make_voice(sample_rate, BodyMix::new(body.female, body.child)));
+        let mut voice = Box::new(Self::make_voice(sample_rate, body.clamped()));
         voice.render(&mut [0.0; SUB_BLOCK]);
         voice
     }
@@ -125,7 +125,7 @@ impl Engine {
     /// where it may.
     pub fn install_voice(&mut self, voice: &mut HumanVoice, body: impl Into<BodyMix>) -> VoiceInfo {
         let body: BodyMix = body.into();
-        let body = BodyMix::new(body.female, body.child);
+        let body = body.clamped();
         core::mem::swap(&mut self.voice, voice);
         let prev = voice;
         self.body = body;

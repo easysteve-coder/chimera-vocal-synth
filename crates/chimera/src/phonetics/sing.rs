@@ -118,8 +118,29 @@ fn total(segs: &[Segment]) -> f64 {
     segs.iter().fold(0.0, |s, c| s + c.dur.unwrap_or(0.0))
 }
 
+/// How a held vowel's vibrato comes in: it starts growing `delay` (s) after the vowel does and
+/// reaches its depth `rise` (s) later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VibratoEnvelope {
+    pub delay: f64,
+    pub rise: f64,
+}
+
+/// As it always bloomed: full a quarter of a second into the vowel, over a third of a second (so it
+/// starts growing just before the vowel, with its onset).
+pub const VIBRATO_ENVELOPE: VibratoEnvelope = VibratoEnvelope { delay: -0.08, rise: 0.3 };
+
 fn vibrato_gesture(t0: f64, t1: f64, depth: f64, tag: Option<f64>) -> Gesture {
-    let mut g = Gesture::new(t0 + 0.22, t1, 0.3, 0.06, 4.0, Targets::default().with(ControlKey::VIBRATO, depth)).label("vibrato");
+    vibrato_gesture_env(t0, t1, depth, tag, VIBRATO_ENVELOPE)
+}
+
+fn vibrato_gesture_env(t0: f64, t1: f64, depth: f64, tag: Option<f64>, env: VibratoEnvelope) -> Gesture {
+    let delay = if env.delay.is_finite() { env.delay.clamp(-0.5, 4.0) } else { VIBRATO_ENVELOPE.delay };
+    let rise = if env.rise.is_finite() { env.rise.clamp(0.01, 4.0) } else { VIBRATO_ENVELOPE.rise };
+    // a gesture's ramp ends at its start: full depth once the delay and the rise have passed (the
+    // default as it always was, to the bit)
+    let full = if env == VIBRATO_ENVELOPE { 0.22 } else { delay + rise };
+    let mut g = Gesture::new(t0 + full, t1, rise, 0.06, 4.0, Targets::default().with(ControlKey::VIBRATO, depth)).label("vibrato");
     g.tag = tag;
     g
 }
@@ -547,17 +568,32 @@ pub struct LiveNoteOn {
     pub tag: f64,
     /// the previous note of a legato pair: its syllable and MIDI note
     pub legato_from: Option<(LiveSyllable, f64)>,
+    /// the consonants' length as a share of their sung length (1; a legato line sings them
+    /// shorter, so the vowels carry the line)
+    pub consonants: f64,
+    /// how the held vowel's vibrato comes in
+    pub vibrato_env: VibratoEnvelope,
 }
+
+/// How short a legato line's consonants may be sung (a share of their sung length).
+pub const SHORTEST_CONSONANTS: f64 = 0.5;
 
 /// The planner's input for one live note.
 type LiveSegments<'a> = SmallVec<[TimedSegment<'a>; super::planner::INLINE_SEGMENTS]>;
 
 /// Sung consonants, as [`consonants`]: the front end's duration, or shorter than spoken ones (see
 /// [`cdur`]).
-fn push_consonants<'a>(out: &mut LiveSegments<'a>, c: &'a Cluster, body: BodyMix, k: f64) {
-    for c in c.iter() {
+fn push_consonants<'a>(out: &mut LiveSegments<'a>, c: &'a Cluster, body: BodyMix, k: f64, share: f64) {
+    push_consonants_but(out, c, body, k, share, 0);
+}
+
+/// [`push_consonants`] without the cluster's last `drop` consonants.
+fn push_consonants_but<'a>(out: &mut LiveSegments<'a>, c: &'a Cluster, body: BodyMix, k: f64, share: f64, drop: usize) {
+    let share = if share.is_finite() { share.clamp(SHORTEST_CONSONANTS, 1.0) } else { 1.0 };
+    let keep = c.iter().count().saturating_sub(drop);
+    for c in c.iter().take(keep) {
         let ipa = c.ipa.as_str();
-        out.push(TimedSegment { ipa, dur: c.dur.unwrap_or_else(|| cdur(ipa, body, k)), aspirated: c.aspirated, vot: c.vot, short_ramp: c.short_ramp, palatalized: c.palatalized, breathy: c.breathy, ..Default::default() });
+        out.push(TimedSegment { ipa, dur: share * c.dur.unwrap_or_else(|| cdur(ipa, body, k)), aspirated: c.aspirated, vot: c.vot, short_ramp: c.short_ramp, palatalized: c.palatalized, breathy: c.breathy, ..Default::default() });
     }
 }
 
@@ -569,11 +605,16 @@ fn live_nucleus_part<'a>(ipa: &'a str, dur: f64, hz: f64, syl: &LiveSyllable) ->
 
 /// What follows a held vowel: a falling diphthong's (or a triphthong's) glide at the note's pitch
 /// (a rising one already holds its vowel), and the coda.
-fn push_tail<'a>(out: &mut LiveSegments<'a>, syl: &'a LiveSyllable, body: BodyMix, hz: f64) {
+fn push_tail<'a>(out: &mut LiveSegments<'a>, syl: &'a LiveSyllable, body: BodyMix, hz: f64, share: f64) {
+    push_tail_but(out, syl, body, hz, share, 0);
+}
+
+/// [`push_tail`] without the coda's last `drop` consonants.
+fn push_tail_but<'a>(out: &mut LiveSegments<'a>, syl: &'a LiveSyllable, body: BodyMix, hz: f64, share: f64, drop: usize) {
     if let Some(b) = offglide(syl.nucleus.as_str()) {
         out.push(live_nucleus_part(b, 0.07, hz, syl));
     }
-    push_consonants(out, &syl.coda, body, 0.7);
+    push_consonants_but(out, &syl.coda, body, 0.7, share, drop);
 }
 
 /// Key pressed: sing the previous syllable's glide and coda if it is still sounding (legato),
@@ -586,9 +627,12 @@ pub fn plan_note_on_into(syl: &LiveSyllable, midi: f64, o: &LiveNoteOn, out: &mu
     let hz = midi_to_hz(midi);
     let mut segs = LiveSegments::new();
     if let Some((from, from_midi)) = &o.legato_from {
-        push_tail(&mut segs, from, o.body, midi_to_hz(*from_midi));
+        // a legato line sings a consonant the coda ends on and the onset starts with once
+        // (silhouet-to: one t), as a singer joins the words
+        let twice = o.consonants < 1.0 && from.coda.iter().last().zip(syl.onset.iter().next()).is_some_and(|(a, b)| a.ipa == b.ipa);
+        push_tail_but(&mut segs, from, o.body, midi_to_hz(*from_midi), o.consonants, twice as usize);
     }
-    push_consonants(&mut segs, &syl.onset, o.body, 0.7);
+    push_consonants(&mut segs, &syl.onset, o.body, 0.7, o.consonants);
     let nucleus = syl.nucleus.as_str();
     // a rising nucleus's medial glide ends the onset
     if let Some(a) = onglide(nucleus) {
@@ -600,23 +644,29 @@ pub fn plan_note_on_into(syl: &LiveSyllable, midi: f64, o: &LiveNoteOn, out: &mu
     for g in &mut out[first..] {
         g.tag = Some(if g.targets.has(ControlKey::F0) { o.tag + 1.0 } else { o.tag });
     }
-    out.push(vibrato_gesture(timing.last.0, timing.last.1, o.vibrato, Some(o.tag + 1.0)));
+    out.push(vibrato_gesture_env(timing.last.0, timing.last.1, o.vibrato, Some(o.tag + 1.0), o.vibrato_env));
     timing.last.0
 }
 
 /// Melisma, live: the held vowel moves to a new pitch (release tag + 1 first). Appends to `out`.
 pub fn plan_melisma_into(midi: f64, o: &MelismaOptions, out: &mut Vec<Gesture>) {
-    let MelismaOptions { vibrato, tag } = *o;
-    out.push(Gesture::new(0.0, HOLD, 0.05, 0.06, 6.0, Targets::default().with(ControlKey::F0, midi_to_hz(midi))).label("pitch").tag(tag + 1.0));
-    out.push(vibrato_gesture(0.0, HOLD, vibrato, Some(tag + 1.0)));
+    plan_melisma_env_into(midi, o, VIBRATO_ENVELOPE, out);
 }
 
-/// Key released: the diphthong's glide and the coda (release the note's tags first). Appends to
-/// `out`; nothing when the syllable ends on its vowel.
-pub fn plan_note_off_into(syl: &LiveSyllable, midi: f64, body: BodyMix, out: &mut Vec<Gesture>) {
+/// [`plan_melisma_into`], the vibrato coming in as `env` says.
+pub fn plan_melisma_env_into(midi: f64, o: &MelismaOptions, env: VibratoEnvelope, out: &mut Vec<Gesture>) {
+    let MelismaOptions { vibrato, tag } = *o;
+    out.push(Gesture::new(0.0, HOLD, 0.05, 0.06, 6.0, Targets::default().with(ControlKey::F0, midi_to_hz(midi))).label("pitch").tag(tag + 1.0));
+    out.push(vibrato_gesture_env(0.0, HOLD, vibrato, Some(tag + 1.0), env));
+}
+
+/// Key released: the diphthong's glide and the coda (release the note's tags first), the coda
+/// `consonants` as long as sung (see [`LiveNoteOn::consonants`]). Appends to `out`; nothing when
+/// the syllable ends on its vowel.
+pub fn plan_note_off_into(syl: &LiveSyllable, midi: f64, body: BodyMix, consonants: f64, out: &mut Vec<Gesture>) {
     let hz = midi_to_hz(midi);
     let mut segs = LiveSegments::new();
-    push_tail(&mut segs, syl, body, hz);
+    push_tail(&mut segs, syl, body, hz, consonants);
     if segs.is_empty() {
         return;
     }
@@ -645,7 +695,7 @@ pub struct NoteOnOptions {
 pub fn plan_note_on(syl: &Syllable, midi: f64, o: &NoteOnOptions) -> Vec<Gesture> {
     let mut out = Vec::new();
     let legato_from = o.legato_from.as_ref().map(|l| (LiveSyllable::from(&l.syl), l.midi));
-    plan_note_on_into(&syl.into(), midi, &LiveNoteOn { body: o.body, vibrato: o.vibrato, tag: o.tag, legato_from }, &mut out);
+    plan_note_on_into(&syl.into(), midi, &LiveNoteOn { body: o.body, vibrato: o.vibrato, tag: o.tag, legato_from, consonants: 1.0, vibrato_env: VIBRATO_ENVELOPE }, &mut out);
     out
 }
 
@@ -666,6 +716,6 @@ pub fn plan_melisma(midi: f64, o: &MelismaOptions) -> Vec<Gesture> {
 /// [`plan_note_off_into`] over a [`Syllable`].
 pub fn plan_note_off(syl: &Syllable, midi: f64, body: BodyMix) -> Vec<Gesture> {
     let mut out = Vec::new();
-    plan_note_off_into(&syl.into(), midi, body, &mut out);
+    plan_note_off_into(&syl.into(), midi, body, 1.0, &mut out);
     out
 }

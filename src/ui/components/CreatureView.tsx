@@ -5,7 +5,7 @@ import { creatureById } from "../../wasm/engine.ts";
 import type { CreatureDef } from "../../wasm/types.ts";
 import { liveTelemetry, previewTelemetry } from "../creatureLive.ts";
 import { TEXT, V, SLOTS, heat, pressureLevel } from "../colors.ts";
-import { beamPts, dot, hfont, label, LABEL_MIN, labelWidth, ring, seg, wrapLabel, type Pt } from "../render/vector.ts";
+import { beamPts, dot, label, LABEL_MIN, labelWidth, ring, seg, wrapLabel, type Pt } from "../render/vector.ts";
 
 type P = [number, number];
 
@@ -173,17 +173,28 @@ export function CreatureView() {
     });
 
     if (st.view.calipers) {
-      // place labels, nudging down past any earlier label they would overlap
-      ctx.font = hfont(LABEL_MIN);
+      // place labels, nudging down past any earlier label they would overlap (up instead, where down
+      // would run into the scale bar and the readouts under the drawing)
+      const lo = { size: LABEL_MIN, ls: 0.15 };
+      const floor = h - slotH - 24;
       const placed: { x0: number; x1: number; y0: number; y1: number }[] = [];
       for (const l of labels) {
-        const tw = ctx.measureText(l.text).width + l.text.length * 1.5;
+        const tw = labelWidth(ctx, l.text, lo);
         const x = Math.min(w - tw - 6, l.x);
-        let y = l.y;
-        for (let guard = 0; guard < 8; guard++) {
-          const hit = placed.find((r) => x < r.x1 + 4 && x + tw > r.x0 - 4 && y - 11 < r.y1 && y + 2 > r.y0);
+        const hitAt = (y: number) => placed.find((r) => x < r.x1 + 4 && x + tw > r.x0 - 4 && y - 11 < r.y1 && y + 2 > r.y0);
+        let y = Math.min(l.y, floor);
+        for (let guard = 0; guard < 12; guard++) {
+          const hit = hitAt(y);
           if (!hit) break;
           y = hit.y1 + 12;
+        }
+        if (y > floor) {
+          y = Math.min(l.y, floor);
+          for (let guard = 0; guard < 12; guard++) {
+            const hit = hitAt(y);
+            if (!hit) break;
+            y = hit.y0 - 3;
+          }
         }
         placed.push({ x0: x, x1: x + tw, y0: y - 11, y1: y + 2 });
         label(ctx, l.text, x, y, { size: LABEL_MIN, color: l.color, ls: 0.15 });

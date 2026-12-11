@@ -16,7 +16,7 @@ use chimera::engine::{Engine, SUB_BLOCK};
 use chimera::math::{exp, midi_to_hz, pow};
 use chimera::phonetics::Syllable;
 use chimera::phonetics::beatbox::{BEAT_PRESETS, BeatStep, parse_beat};
-use chimera::phonetics::sing::LiveSyllable;
+use chimera::phonetics::sing::{LiveSyllable, SHORTEST_CONSONANTS, VibratoEnvelope};
 use chimera::phonetics::mandarin::MandarinLexicon;
 use chimera::phonetics::syllables::{Lang, lyrics_in};
 use chimera::voice::human_voice::{HumanVoice, SourcePatch, TELE_LABELS, VoiceTelemetry};
@@ -68,6 +68,11 @@ pub const BEAT_LATENCY: f64 = 0.18;
 /// times them. Longer than the onset of the longest cluster a syllable keeps (a note whose onset
 /// takes longer starts as soon as it arrives). See docs/plugin.md, "Sing".
 pub const SING_LATENCY: f64 = 0.2;
+/// The longest gap between two notes the Legato dial bridges at 100 % (s): the next note is sung
+/// on from the one before (its coda, then the onset, with no breath between) as if the keys had
+/// overlapped. Shorter than `SING_LATENCY`, so while the host plays a note-off is still waiting when
+/// the note that bridges it is heard, and a phrase's last note ends on time.
+pub const LEGATO_BRIDGE: f64 = 0.15;
 /// Host events waiting for their time in Sing while the host plays: more are played at once.
 const MAX_AHEAD: usize = 512;
 /// A note's onset, sung ahead, cuts the note before it short, but not below this (or how long it was played).
@@ -77,8 +82,11 @@ const KEEP_BEFORE_ONSET: f64 = 0.06;
 #[derive(Clone, Copy, Debug)]
 enum Ahead {
     Host(Event),
-    /// a note-on, with the syllable it was planned for when it was heard
-    Sing(Event, usize),
+    /// a note-on, with the syllable it was planned for when it was heard and the consonants'
+    /// share (Legato) its lead was planned with
+    Sing(Event, usize, f64),
+    /// a note-off a note heard after it bridges (Legato): its key lets go once that note has begun
+    Bridged(u8),
     /// the host's timeline jumped (a loop, a seek): its notes from before end here
     Jump { restart: bool },
 }
@@ -240,7 +248,27 @@ pub struct VoiceParams {
     pub mpe: bool,
     /// Sing's timing for playing in: no lead, no latency (see the `live` parameter)
     pub live: bool,
+    /// 0..1: how long a gap between two notes Sing bridges, up to `LEGATO_BRIDGE`
+    pub legato: f32,
+    /// how a held vowel's vibrato comes in: after this delay (s), over this rise (s)
+    pub vibrato_delay: f32,
+    pub vibrato_rise: f32,
+    /// the ways of singing's envelope: from each new note (not a legato one) the dials marked in
+    /// `env_styles` wait `env_delay` (s) at 0, then rise to their value over `env_rise` (s)
+    pub env_delay: f32,
+    pub env_rise: f32,
+    /// whisper, falsetto, belt, scream, chaos, growl
+    pub env_styles: [bool; 6],
 }
+
+/// A time dial's value (s) as the f64 it stands for: to a tenth of a millisecond, so a default that
+/// came through f32 is the constant it was (0.3, not 0.30000001).
+fn exact(v: f32) -> f64 {
+    (v as f64 * 1e4).round() / 1e4
+}
+
+/// How often the style envelope sets its dials while it rises (samples).
+const ENV_STEP: usize = 128;
 
 /// What the host says about the transport this block.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -712,6 +740,16 @@ pub struct Core {
     plan_last: Option<usize>,
     ahead_sings: usize,
     heard_keys: u128,
+    /// when the last note-off was heard (on `clock`), for a note that bridges it
+    off_heard: Option<u64>,
+    /// the host's keys let go but still held for the next note (Legato), and when they let go anyway
+    pending_lift: u128,
+    lift_due: u64,
+    /// the style envelope: where it started (on `clock`), and whether it is still on its way
+    env_start: Option<u64>,
+    env_running: bool,
+    /// whether the last block timed Sing for the track (the host playing, Live off)
+    was_track: bool,
     /// samples until the next telemetry snapshot
     tele_due: i64,
     tele_every: i64,
@@ -720,11 +758,12 @@ pub struct Core {
 impl Core {
     /// Build the instrument from a project's state. Allocates: not on the audio thread.
     pub fn new(sample_rate: f64, settings: &Settings, prepared: &Prepared, params: VoiceParams, shared: &Shared) -> Core {
-        // a new male engine is the largest airway at this rate, so telemetry sized for it fits any
+        // the male with the longest throat is the largest airway at this rate, so telemetry sized
+        // for it fits any body the editor may send
         let mut engine = Engine::new(sample_rate);
         let mut tele = VoiceTelemetry::default();
         let mut block = Vec::new();
-        let info = engine.info();
+        let info = engine.set_body(BodyMix::with_throat(0.0, 0.0, BodyMix::THROAT_RANGE.1));
         tele.reserve(info.n_ph + info.n_or, &mut block);
         // the other buffer of the swap with the editor
         let mut frame = shared.telemetry.lock().unwrap_or_else(|e| e.into_inner());
@@ -796,6 +835,12 @@ impl Core {
             plan_last: None,
             ahead_sings: 0,
             heard_keys: 0,
+            off_heard: None,
+            pending_lift: 0,
+            lift_due: 0,
+            env_start: None,
+            env_running: false,
+            was_track: false,
             tele_due: 0,
             tele_every: (sample_rate / TELEMETRY_RATE) as i64,
         };
@@ -836,6 +881,10 @@ impl Core {
     fn apply_params(&mut self) {
         let p = self.params;
         self.singer.vibrato = p.vibrato as f64;
+        self.singer.vibrato_env = VibratoEnvelope { delay: exact(p.vibrato_delay), rise: exact(p.vibrato_rise) };
+        // a legato line sings its consonants shorter, down to `SHORTEST_CONSONANTS` at 100 %
+        let l = if p.legato.is_finite() { p.legato.clamp(0.0, 1.0) as f64 } else { 0.0 };
+        self.singer.consonants = 1.0 - (1.0 - SHORTEST_CONSONANTS) * l;
         // while singing, the notes' own gestures carry the vibrato: a base depth would shake the onset
         let depth = if self.mode == Mode::Play { p.vibrato as f64 } else { 0.0 };
         // the Breath and Bright dials glide, with the pressure and slide on them (`render`)
@@ -846,16 +895,11 @@ impl Core {
             breathiness: Some(p.breathy as f64),
             roughness: Some(p.rough as f64),
             fry: Some(p.fry as f64),
-            whisper: Some(p.whisper as f64),
-            falsetto: Some(p.falsetto as f64),
-            belt: Some(p.belt as f64),
-            scream: Some(p.scream as f64),
-            chaos: Some(p.chaos as f64),
-            growl: Some(p.growl as f64),
             glide: Some(p.glide as f64),
             ..Default::default()
         });
         self.engine.set_artic(&ArticPatch::default().with(ArticKey::Epilarynx, p.ring as f64), None);
+        self.apply_styles();
         self.glide_expression();
         // the MPE switch changes which channels bend what
         self.update_bend();
@@ -960,6 +1004,11 @@ impl Core {
     fn press(&mut self, midi: u8, velocity: f64) {
         self.presses = self.presses.wrapping_add(1);
         match self.mode {
+            Mode::Sing => self.start_envelope(self.singer.sounding_note().is_some()),
+            Mode::Play => self.start_envelope(!self.play_keys.is_empty()),
+            Mode::Speak | Mode::Beatbox => {}
+        }
+        match self.mode {
             Mode::Sing => self.singer.note_on(&mut self.engine, midi, velocity),
             Mode::Play => {
                 self.play_keys.retain(|&k| k != midi);
@@ -997,6 +1046,7 @@ impl Core {
     fn stop_notes(&mut self) {
         self.ahead.clear();
         self.heard_keys = 0;
+        self.off_heard = None;
         self.ahead_sings = 0;
         self.barrier = 0;
         self.ahead_on = (0, 0);
@@ -1006,6 +1056,10 @@ impl Core {
     /// Stop everything the keys are doing now (an all-off from the queue: what was heard after it stays).
     fn halt(&mut self) {
         self.singer.stop_all(&mut self.engine);
+        self.pending_lift = 0;
+        // the next note starts the styles' envelope afresh; until then they stand at their dials
+        self.env_start = None;
+        self.apply_styles();
         self.play_keys.clear();
         self.host_keys = 0;
         self.ui_keys = 0;
@@ -1295,10 +1349,13 @@ impl Core {
             let bit = 1u128 << (n.midi & 127);
             if n.on {
                 self.ui_keys |= bit;
+                // a key held for Legato is the UI's now
+                self.pending_lift &= !bit;
                 // a key the host already holds stays the host's note, on its channel
                 if self.host_keys & bit == 0 {
                     self.note_started(n.midi & 127, 0);
                     self.press(n.midi & 127, n.velocity);
+                    self.lift_pending();
                 }
             } else {
                 let held = self.ui_keys & bit != 0;
@@ -1360,6 +1417,18 @@ impl Core {
                 }
             }
         }
+        // Sing timed for the track from here: plan from the keys actually held, with no key held
+        // for a played-in Legato and no times left from before (and before a jump in this block
+        // clears them)
+        let track = self.mode == Mode::Sing && self.host_playing && !self.params.live;
+        if track && !self.was_track {
+            self.lift_pending();
+            self.heard_keys = self.host_keys;
+            self.off_heard = None;
+            self.barrier = self.clock;
+            self.ahead_on = (self.clock, self.clock);
+        }
+        self.was_track = track;
         self.follow_transport(transport, shared);
     }
 
@@ -1368,6 +1437,14 @@ impl Core {
     pub fn event(&mut self, ev: Event) {
         if self.mode == Mode::Sing && self.host_playing && !self.params.live {
             self.queue(Ahead::Host(ev));
+        } else if let Event::NoteOff { midi } = ev
+            && self.mode == Mode::Sing
+            && self.bridge_samples() > 0
+        {
+            // played in: nothing says whether a note follows, so the key holds for the gap Legato
+            // bridges, and lets go then if none came
+            let due = self.clock + self.bridge_samples();
+            self.key_up(midi, Some(due));
         } else {
             self.play(ev);
         }
@@ -1392,13 +1469,29 @@ impl Core {
         match q {
             Ahead::Host(ev @ Event::NoteOn { midi, .. }) => {
                 let bit = 1u128 << (midi & 127);
-                let legato = self.heard_keys & !bit != 0;
+                let mut legato = self.heard_keys & !bit != 0 || (self.bridge_samples() > 0 && self.heard_keys & bit != 0);
+                // with no key down, a note heard soon enough after the last one ended sings on from
+                // it: the note-offs since the last note-on (still waiting) let go after it instead
+                let bridge = self.bridge_samples();
+                if !legato && self.heard_keys == 0 && bridge > 0 && self.off_heard.is_some_and(|t| self.clock - t <= bridge) {
+                    for (_, w) in self.ahead.iter_mut().rev() {
+                        match *w {
+                            // nothing before the last note, or across a jump or an all-off
+                            Ahead::Sing(..) | Ahead::Jump { .. } | Ahead::Host(Event::AllOff) => break,
+                            Ahead::Host(Event::NoteOff { midi: m }) => {
+                                *w = Ahead::Bridged(m);
+                                legato = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 let syl = self.plan_next;
                 let lead = self.singer.vowel_lead(syl, self.plan_last, midi & 127, legato);
                 self.plan_last = Some(syl);
                 self.plan_next = (syl + 1) % self.singer.syllable_count();
                 self.ahead_sings += 1;
-                q = Ahead::Sing(ev, syl);
+                q = Ahead::Sing(ev, syl, self.singer.consonants);
                 // as early as its onset needs, but after what was heard earlier, and the note before
                 // keeps the time it was played for, up to `KEEP_BEFORE_ONSET`
                 let (heard, last_due) = self.ahead_on;
@@ -1408,20 +1501,31 @@ impl Core {
                 self.ahead_on = (self.clock, due);
                 self.heard_keys |= bit;
             }
-            Ahead::Host(Event::NoteOff { midi }) => self.heard_keys &= !(1u128 << (midi & 127)),
+            Ahead::Host(Event::NoteOff { midi }) => {
+                let bit = 1u128 << (midi & 127);
+                // a phrase ends with the last key heard let go (not a stray note-off)
+                if self.heard_keys & bit != 0 {
+                    self.heard_keys &= !bit;
+                    if self.heard_keys == 0 {
+                        self.off_heard = Some(self.clock);
+                    }
+                }
+            }
             Ahead::Host(Event::AllOff) => {
                 self.barrier = due;
                 self.heard_keys = 0;
+                self.off_heard = None;
             }
             // not a barrier: the first note after it may start its onset before it, and the old notes
             // end there (as a note's onset cuts the one before it)
             Ahead::Jump { restart } => {
                 self.heard_keys = 0;
+                self.off_heard = None;
                 if restart {
                     self.plan_next = self.start_syllable.min(self.singer.syllable_count() - 1);
                 }
             }
-            Ahead::Host(_) | Ahead::Sing(..) => {}
+            Ahead::Host(_) | Ahead::Sing(..) | Ahead::Bridged(_) => {}
         }
         // what was heard just before a note-on moved earlier (the last note's end, the new note's
         // channel bend) comes along, so the order stays as heard
@@ -1439,9 +1543,18 @@ impl Core {
         match q {
             Ahead::Host(Event::AllOff) => self.halt(),
             Ahead::Host(ev) => self.play(ev),
-            Ahead::Sing(ev, syl) => {
+            // the note that bridges it comes next: until then (or should it not) the key holds
+            Ahead::Bridged(midi) => {
+                let due = self.clock + self.bridge_samples() + (SING_LATENCY * self.engine.sample_rate).round() as u64;
+                self.key_up(midi, Some(due));
+            }
+            Ahead::Sing(ev, syl, share) => {
                 self.singer.set_cursor(syl);
+                // sung as its lead was planned, whatever the dial has moved to since
+                let now = self.singer.consonants;
+                self.singer.consonants = share;
                 self.play(ev);
+                self.singer.consonants = now;
                 self.ahead_sings -= 1;
                 if self.ahead_sings == 0 {
                     // the last one heard: from here on what was picked since (or simply the next)
@@ -1450,8 +1563,9 @@ impl Core {
             }
             Ahead::Jump { restart } => {
                 // the host's notes from before the jump end here, whether or not it sends their ends
-                let keys = self.host_keys & !self.ui_keys;
+                let keys = (self.host_keys | self.pending_lift) & !self.ui_keys;
                 self.host_keys = 0;
+                self.pending_lift = 0;
                 for midi in 0..128u8 {
                     if keys & (1u128 << midi) != 0 {
                         self.lift(midi);
@@ -1461,6 +1575,114 @@ impl Core {
                     self.singer.set_cursor(self.start_syllable);
                 }
                 self.follow_expression();
+            }
+        }
+    }
+
+    /// The style envelope's delay and rise (s), 0 for an unset or odd value.
+    fn env_times(&self) -> (f64, f64) {
+        let fin = |v: f32| if v.is_finite() { exact(v.max(0.0)) } else { 0.0 };
+        (fin(self.params.env_delay), fin(self.params.env_rise))
+    }
+
+    /// Whether the style envelope acts at all: some dial switched on, some time set, and a mode that
+    /// plays notes.
+    fn env_enabled(&self) -> bool {
+        let (delay, rise) = self.env_times();
+        delay + rise > 0.0 && self.params.env_styles.iter().any(|b| *b) && matches!(self.mode, Mode::Sing | Mode::Play)
+    }
+
+    /// The sample the style envelope reaches its top on.
+    fn env_end(&self) -> u64 {
+        let (delay, rise) = self.env_times();
+        self.env_start.unwrap_or(0) + ((delay + rise) * self.engine.sample_rate).ceil() as u64
+    }
+
+    /// Where the style envelope is (0..1): 1 once it has risen, or with no envelope.
+    fn env_level(&self) -> f64 {
+        let Some(start) = self.env_start else { return 1.0 };
+        if !self.env_enabled() {
+            return 1.0;
+        }
+        let (delay, rise) = self.env_times();
+        // at the last point of its grid (see `render_lifting`): set between them, by a dial moved
+        // or a block's edge, it gives what the grid gave
+        let end = self.env_end();
+        let k = self.clock.saturating_sub(start);
+        let at = if self.clock >= end { end } else { start + k - k % ENV_STEP as u64 };
+        let t = (at - start) as f64 / self.engine.sample_rate;
+        if t < delay {
+            0.0
+        } else if rise <= 0.0 {
+            1.0
+        } else {
+            let x = ((t - delay) / rise).min(1.0);
+            x * x * (3.0 - 2.0 * x)
+        }
+    }
+
+    /// The ways of singing at their dials, those under the envelope where it is now.
+    fn apply_styles(&mut self) {
+        let p = self.params;
+        let e = self.env_level();
+        // a change of its times or switches can set it going again (or stop it)
+        self.env_running = e < 1.0;
+        let at = |v: f32, i: usize| v as f64 * if p.env_styles[i] { e } else { 1.0 };
+        self.engine.set_source(&SourcePatch { whisper: Some(at(p.whisper, 0)), falsetto: Some(at(p.falsetto, 1)), belt: Some(at(p.belt, 2)), scream: Some(at(p.scream, 3)), chaos: Some(at(p.chaos, 4)), growl: Some(at(p.growl, 5)), ..Default::default() });
+    }
+
+    /// A note began: a new one (not sung on from a held one) starts the style envelope again.
+    fn start_envelope(&mut self, legato: bool) {
+        if legato {
+            return;
+        }
+        self.env_start = Some(self.clock);
+        if self.env_enabled() {
+            self.apply_styles();
+        }
+    }
+
+    /// The longest gap between notes the Legato dial bridges now (samples).
+    fn bridge_samples(&self) -> u64 {
+        let l = if self.params.legato.is_finite() { self.params.legato.clamp(0.0, 1.0) as f64 } else { 0.0 };
+        (l * LEGATO_BRIDGE * self.engine.sample_rate).round() as u64
+    }
+
+    /// A host key let go. With `hold_until`, in Sing and with no other host key down, the note it
+    /// sounds is held for the next one (Legato) until then at most.
+    fn key_up(&mut self, midi: u8, hold_until: Option<u64>) {
+        let midi = midi & 127;
+        let bit = 1u128 << midi;
+        if self.mode == Mode::Beatbox {
+            self.beat_key(Owner::Host, midi, 0.0, false);
+        } else {
+            let held = self.host_keys & bit != 0;
+            self.host_keys &= !bit;
+            if held && self.ui_keys & bit == 0 {
+                match hold_until {
+                    Some(due) if self.mode == Mode::Sing && self.host_keys == 0 && self.singer.sounding_note() == Some(midi) => {
+                        self.pending_lift |= bit;
+                        self.lift_due = due;
+                    }
+                    _ => self.lift(midi),
+                }
+            }
+        }
+        self.follow_expression();
+    }
+
+    /// Let go of the keys held for Legato.
+    fn lift_pending(&mut self) {
+        let keys = self.pending_lift;
+        self.pending_lift = 0;
+        if keys == 0 {
+            return;
+        }
+        for midi in 0..128u8 {
+            // a pitch someone holds again is theirs, not this release's
+            let bit = 1u128 << midi;
+            if keys & bit != 0 && (self.host_keys | self.ui_keys) & bit == 0 {
+                self.lift(midi);
             }
         }
     }
@@ -1476,28 +1698,19 @@ impl Core {
                     self.beat_key(Owner::Host, midi, velocity, true);
                 } else {
                     self.host_keys |= bit;
+                    // a key held for Legato and played again is simply a new note on it
+                    self.pending_lift &= !bit;
                     // a repeat from the same owner is a new note; a key the UI already holds isn't
                     if self.ui_keys & bit == 0 {
                         self.note_started(midi, channel & 15);
                         self.press(midi, velocity);
                     }
+                    // the keys held for it let go now that it has begun
+                    self.lift_pending();
                 }
                 self.follow_expression();
             }
-            Event::NoteOff { midi } => {
-                let midi = midi & 127;
-                let bit = 1u128 << midi;
-                if self.mode == Mode::Beatbox {
-                    self.beat_key(Owner::Host, midi, 0.0, false);
-                } else {
-                    let held = self.host_keys & bit != 0;
-                    self.host_keys &= !bit;
-                    if held && self.ui_keys & bit == 0 {
-                        self.lift(midi);
-                    }
-                }
-                self.follow_expression();
-            }
+            Event::NoteOff { midi } => self.key_up(midi, None),
             // not a controller reset: the wheel stays where it is
             Event::AllOff => self.stop_notes(),
             Event::Bend { channel, value } => {
@@ -1539,7 +1752,7 @@ impl Core {
                     break;
                 }
                 let (now, later) = std::mem::take(&mut rest).split_at_mut(n);
-                self.render_now(now);
+                self.render_lifting(now);
                 rest = later;
                 if due > self.clock {
                     break; // the block ended first
@@ -1548,7 +1761,40 @@ impl Core {
             self.ahead.pop_front();
             self.run(q);
         }
-        self.render_now(rest);
+        self.render_lifting(rest);
+    }
+
+    /// Render, letting go of the keys held for Legato when their time comes, and stepping the
+    /// style envelope while it rises.
+    fn render_lifting(&mut self, out: &mut [f32]) {
+        let mut rest = out;
+        loop {
+            // nothing left to render: a note-on on this very sample may still take the held key
+            if rest.is_empty() {
+                break;
+            }
+            if self.pending_lift != 0 && self.lift_due <= self.clock {
+                self.lift_pending();
+            }
+            let mut n = if self.pending_lift != 0 { ((self.lift_due - self.clock) as usize).min(rest.len()) } else { rest.len() };
+            if self.env_running {
+                // on a grid counted from the note's start, so where the host's blocks fall changes nothing
+                let k = (self.clock - self.env_start.unwrap_or(self.clock)) as usize;
+                let end = self.env_end();
+                if k % ENV_STEP == 0 || self.clock >= end {
+                    self.apply_styles();
+                }
+                if self.env_running {
+                    n = n.min(ENV_STEP - k % ENV_STEP);
+                    if end > self.clock {
+                        n = n.min((end - self.clock) as usize);
+                    }
+                }
+            }
+            let (now, later) = std::mem::take(&mut rest).split_at_mut(n);
+            self.render_now(now);
+            rest = later;
+        }
     }
 
     fn render_now(&mut self, out: &mut [f32]) {

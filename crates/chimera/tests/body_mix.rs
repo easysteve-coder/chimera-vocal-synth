@@ -27,7 +27,7 @@ fn presets_are_exact_and_weights_sum_to_one() {
             assert!((w - 1.0).abs() < 1e-12);
         }
     }
-    assert_eq!(BodyMix::new(f64::NAN, 3.0), BodyMix { female: 0.0, child: 1.0 });
+    assert_eq!(BodyMix::new(f64::NAN, 3.0), BodyMix { female: 0.0, child: 1.0, throat: 0.0 });
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn deserializes_from_a_name_or_a_mix() {
     let o: PlanOptions = serde_json::from_str(r#"{"body":"female","t0":0}"#).unwrap();
     assert_eq!(o.body, BodyMix::FEMALE);
     let o: PlanOptions = serde_json::from_str(r#"{"body":{"female":0.25,"child":0.5},"t0":0}"#).unwrap();
-    assert_eq!(o.body, BodyMix { female: 0.25, child: 0.5 });
+    assert_eq!(o.body, BodyMix { female: 0.25, child: 0.5, throat: 0.0 });
 }
 
 #[test]
@@ -83,4 +83,39 @@ fn a_blended_voice_plays() {
     let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
     assert!(out.iter().all(|x| x.is_finite()));
     assert!(peak > 1e-3, "peak {peak}");
+}
+
+#[test]
+fn a_longer_throat_lowers_the_glottis_and_the_formants() {
+    use chimera::anatomy::human::HumanVocalTract;
+    let me = BodyMix::with_throat(0.0, 0.0, 1.2);
+    // a person's measure: the weights (and so the calibrated targets) stay the male's
+    assert_eq!(me.preset(), Some(BodyName::Male));
+    assert_eq!(vowel_artic("a", me), vowel_artic("a", BodyMix::MALE));
+    // the glottis sits 1.2 cm lower, the palate where it was
+    for b in [BodyMix::MALE, BodyMix::new(0.5, 0.3)] {
+        let t0 = HumanVocalTract::new(b.body());
+        let t1 = HumanVocalTract::new(BodyMix { throat: 1.2, ..b }.body());
+        assert!((t1.p(0.0, 0.0).y - (t0.p(0.0, 0.0).y - 1.2)).abs() < 1e-9);
+        assert!((t1.p(3.0, 9.0).y - t0.p(3.0, 9.0).y).abs() < 1e-12);
+    }
+    // the neutral vowel's formants come down (a longer tube), F1 and F2 by a few per cent
+    let f = |b: BodyMix| {
+        let mut w = HumanAirway::new(96000.0, b.body());
+        w.apply(&NEUTRAL, 0.0);
+        let el = w.net.linear_elements();
+        let freqs: Vec<f64> = (0..360).map(|i| 60.0 * (8000.0f64 / 60.0).powf(i as f64 / 359.0)).collect();
+        let h = transfer_function(&el, w.pharynx.first_node(), &freqs, &[w.glottis_port]);
+        find_peaks(&freqs, &h.mag, 150.0).iter().map(|p| p.freq).take(3).collect::<Vec<_>>()
+    };
+    let (base, long) = (f(BodyMix::MALE), f(me));
+    eprintln!("neutral formants: model {base:?}, throat +1.2 cm {long:?}");
+    for i in 0..3 {
+        assert!(long[i] < base[i], "F{}: {} -> {}", i + 1, base[i], long[i]);
+    }
+    // out of range or not a number: clamped, or calibrated
+    assert_eq!(BodyMix::with_throat(0.0, 0.0, 9.0).throat, BodyMix::THROAT_RANGE.1);
+    assert_eq!(BodyMix::with_throat(0.0, 0.0, f64::NAN).throat, 0.0);
+    let o: PlanOptions = serde_json::from_str(r#"{"body":{"female":0,"child":0,"throat":1.2},"t0":0}"#).unwrap();
+    assert_eq!(o.body, me);
 }

@@ -1,5 +1,10 @@
 import { useId, useRef, useState, type ReactNode } from "react";
 import { SLOTS } from "../colors.ts";
+import { useStore } from "../store.ts";
+import { Segments, segWidth } from "./Segments.tsx";
+
+/** the plate's LED digits, px high */
+const LED_H = 17;
 
 export interface EncoderSpec {
   label: string;
@@ -38,6 +43,8 @@ export function Encoder(props: EncoderSpec & { slot: number }) {
   const pos = Math.min(1, Math.max(0, toPos(value)));
   const shown = format(value);
   const room = readoutRoom(format, fromPos);
+  // the plate shows the value on a 16-segment LED display (the bestiary has no plate)
+  const led = useStore((s) => !!s.view.plate && s.mode !== "bestiary");
   const drag = useRef<{ x: number; y: number; pos: number; id: number; touch: boolean } | null>(null);
   const at = (u: number, r: number) => [Math.cos(A0 - u * SPAN) * r, -Math.sin(A0 - u * SPAN) * r];
   const [x0, y0] = at(0, 30), [x1, y1] = at(pos, 30), [px, py] = at(pos, 23);
@@ -91,13 +98,17 @@ export function Encoder(props: EncoderSpec & { slot: number }) {
       </div>
       <div className="enc-readout">
         <span className="enc-value-box">
-          {room.values.map((w) => (
-            <span key={w} className="enc-value enc-sizer" aria-hidden="true">
-              {w}
-            </span>
-          ))}
-          <output className="enc-value" htmlFor={id}>
-            {shown.value}
+          {led ? (
+            <span className="enc-value enc-sizer" aria-hidden="true" style={{ width: Math.max(...room.values.map((w) => segWidth(w, LED_H))), height: LED_H }} />
+          ) : (
+            room.values.map((w) => (
+              <span key={w} className="enc-value enc-sizer" aria-hidden="true">
+                {w}
+              </span>
+            ))
+          )}
+          <output className={`enc-value${led ? " enc-led" : ""}`} htmlFor={id}>
+            {led ? <Segments text={shown.value} height={LED_H} /> : shown.value}
           </output>
         </span>
         {room.units.length > 0 && (
@@ -115,19 +126,25 @@ export function Encoder(props: EncoderSpec & { slot: number }) {
   );
 }
 
+const DIGITS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+
 /**
  * Everything an encoder can show, as hidden copies stacked under its readout so the readout is
  * always as wide as the widest: turning the dial never moves the unit or wraps it under the value
  * ("0" turned to "+1" once dropped "semitones" to a second line and the screen under it jumped).
  * The range is sampled (a unit can change along it: Pitch's note name, Soft palate's "Shut"), and
- * digits are written as 0, the widest in Hershey, which has no tabular figures.
+ * digits are written as each digit in turn: Hershey has no tabular figures, and which digit is
+ * widest differs by a fraction of a pixel between fonts (the plate's LCD digits are monospace, its
+ * units are not), enough to nudge a centred readout by half a pixel.
  */
 function readoutRoom(format: EncoderSpec["format"], at: (pos: number) => number) {
   const values = new Set<string>(), units = new Set<string>();
   for (let i = 0; i <= 96; i++) {
     const f = format(at(i / 96));
-    values.add(f.value.replace(/\d/g, "0"));
-    if (f.unit) units.add(f.unit.replace(/\d/g, "0"));
+    for (const d of DIGITS) {
+      values.add(f.value.replace(/\d/g, d));
+      if (f.unit) units.add(f.unit.replace(/\d/g, d));
+    }
   }
   return { values: [...values], units: [...units] };
 }
@@ -135,6 +152,8 @@ function readoutRoom(format: EncoderSpec["format"], at: (pos: number) => number)
 export interface EncoderPage {
   name: string;
   encoders: EncoderSpec[];
+  /** shown under this page's encoders (switches that go with them) */
+  footer?: ReactNode;
 }
 
 /**
@@ -159,6 +178,7 @@ export function EncoderPages(props: { pages: EncoderPage[]; footer?: ReactNode; 
       <div className={`enc-row cols-${cols}`} role="group" aria-label={p.name}>
         {Array.from({ length: cols }, (_, i) => i).map((i) => (p.encoders[i] ? <Encoder key={`${p.name}-${p.encoders[i].label}`} {...p.encoders[i]} slot={i} /> : <div key={`empty-${i}`} className="encoder empty" aria-hidden="true" />))}
       </div>
+      {p.footer && <div className="enc-footer">{p.footer}</div>}
       {props.footer && <div className="enc-footer">{props.footer}</div>}
     </div>
   );

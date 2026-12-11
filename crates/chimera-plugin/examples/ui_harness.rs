@@ -42,7 +42,7 @@ impl ParamHost for FakeHost {
 
 fn voice_params(v: &HashMap<String, f32>) -> VoiceParams {
     let g = |id: &str| v.get(id).copied().unwrap_or(0.0);
-    VoiceParams { vibrato: g("vibrato"), vibrato_rate: g("vibrato_rate"), breath: g("breath"), pressed: g("pressed"), bright: g("bright"), breathy: g("breathy"), rough: g("rough"), fry: g("fry"), whisper: g("whisper"), falsetto: g("falsetto"), belt: g("belt"), scream: g("scream"), chaos: g("chaos"), growl: g("growl"), glide: g("glide"), ring: g("ring"), restart: g("restart") > 0.5, mpe: g("mpe") > 0.5, live: g("live") > 0.5 }
+    VoiceParams { vibrato: g("vibrato"), vibrato_rate: g("vibrato_rate"), breath: g("breath"), pressed: g("pressed"), bright: g("bright"), breathy: g("breathy"), rough: g("rough"), fry: g("fry"), whisper: g("whisper"), falsetto: g("falsetto"), belt: g("belt"), scream: g("scream"), chaos: g("chaos"), growl: g("growl"), glide: g("glide"), ring: g("ring"), restart: g("restart") > 0.5, mpe: g("mpe") > 0.5, live: g("live") > 0.5, legato: g("legato"), vibrato_delay: g("vibrato_delay"), vibrato_rise: g("vibrato_rise"), env_delay: g("env_delay"), env_rise: g("env_rise"), env_styles: ["env_whisper", "env_falsetto", "env_belt", "env_scream", "env_chaos", "env_growl"].map(|id| g(id) > 0.5) }
 }
 
 /// `seek`'s value when there's nothing to do (a negative f64's bits).

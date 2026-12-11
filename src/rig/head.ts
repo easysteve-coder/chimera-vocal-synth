@@ -363,8 +363,10 @@ export function wearHead(rig: Rig, model: VoiceModel, opts: { look?: Partial<Hea
   const rv = (r: number, j: number) => N * r + col(j);
   const m0 = lipsRest.length / 3 - 1, zc = (Math.abs(lipsRest[2]) + Math.abs(lipsRest[3 * m0 + 2])) / 2;
   const zOf = (r: number, j: number) => rest[3 * rv(r, j) + 2];
+  // the cut reaches the first column at or past the corners (not the nearest: on a wide face the
+  // columns stand far apart, and the nearest, inside the mouth, once left a cut of one point)
   let J = 1;
-  for (let j = 2; j < N / 4; j++) if (Math.abs(Math.abs(zOf(rm, j)) - zc) < Math.abs(Math.abs(zOf(rm, J)) - zc)) J = j;
+  while (J + 1 < N / 4 && Math.abs(zOf(rm, J)) < zc - 0.05) J++;
   const { rows: MR, beyond: MB } = MOUTH;
   // The lips' share fades over MOUTH.rows rows each way, and below the mouth it's gone by the first
   // row over the rim (a small head has few rows there: a child's mouth is two up): that row

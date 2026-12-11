@@ -6,12 +6,12 @@ import { engine } from "../audio/AudioEngine.ts";
 import { ARTIC_PARAMS, SOURCE_PARAMS, clipboardShortcuts, dbToVolume, gestureOpen, setRevision } from "../audio/pluginBridge.ts";
 import type { BeatStep, BodyMix, HumanArtic, Lang, Syllable, VoiceSource } from "../wasm/engine.ts";
 import { TELE_LABELS, decodeTelemetry } from "../worklet/telemetry.ts";
-import { clearPluginNotes, followPluginNote, roll, useSing } from "./singing.ts";
+import { ENVELOPE_PARAMS, ENV_STYLE_PARAMS, clearPluginNotes, followPluginNote, roll, useSing } from "./singing.ts";
 import { followSpoken, useSpeech } from "./speech.ts";
 import { useStore } from "./store.ts";
 
 /** Scalars at the head of a `/poll` response: POLL_HEADER in crates/chimera-plugin/src/bridge.rs. */
-const POLL_HEADER = 25;
+const POLL_HEADER = 26;
 /** Parameters are read every this many frames: about 20 times a second. */
 const PARAMS_EVERY = 3;
 /** The engine-load readout's window (ms). */
@@ -81,7 +81,8 @@ function adopt(s: Snapshot): void {
   for (const [key, id] of Object.entries(ARTIC_PARAMS)) (artic as unknown as Params)[key] = s.params[id];
   const { mic, ...beat } = s.settings.beat;
   useStore.setState({ started: true, mode: s.settings.mode, body: s.settings.body, source, artic, tipFree: s.settings.tipFree, volume: dbToVolume(s.params.gain), hold: false, heldNotes: [], mic, beat: { ...beat, playing: false, following: false, hostBpm: 0 } });
-  useSing.setState({ lyrics: s.settings.lyrics, lang: s.settings.lang ?? "en", syllables: s.syllables, cursor: s.cursor, vibrato: s.params.vibrato, live: !!s.params.live });
+  const envelope = Object.fromEntries(Object.entries(ENVELOPE_PARAMS).map(([key, id]) => [key, s.params[id]]));
+  useSing.setState({ lyrics: s.settings.lyrics, lang: s.settings.lang ?? "en", syllables: s.syllables, cursor: s.cursor, vibrato: s.params.vibrato, live: !!s.params.live, legato: s.params.legato, ...envelope, envStyles: ENV_STYLE_PARAMS.map((id) => !!s.params[id]) });
   linesGeneration = s.speech.generation;
   const { text, ipa, rate } = s.settings.speech;
   useSpeech.setState({ text, ipa, rate, lines: s.speech.lines, cursor: s.speechCursor });
@@ -106,6 +107,14 @@ function followParams(p: Params): void {
   if (Object.keys(patch).length) useStore.setState(patch);
   if (!gestureOpen("vibrato") && p.vibrato !== useSing.getState().vibrato) useSing.setState({ vibrato: p.vibrato });
   if (!gestureOpen("live") && !!p.live !== useSing.getState().live) useSing.setState({ live: !!p.live });
+  if (!gestureOpen("legato") && typeof p.legato === "number" && p.legato !== useSing.getState().legato) useSing.setState({ legato: p.legato });
+  const sing = useSing.getState();
+  for (const [key, id] of Object.entries(ENVELOPE_PARAMS)) {
+    const k = key as keyof typeof ENVELOPE_PARAMS;
+    if (!gestureOpen(id) && typeof p[id] === "number" && p[id] !== sing[k]) useSing.setState({ [k]: p[id] });
+  }
+  const styles = ENV_STYLE_PARAMS.map((id, i) => (gestureOpen(id) || p[id] === undefined ? sing.envStyles[i] : !!p[id]));
+  if (styles.some((on, i) => on !== sing.envStyles[i])) useSing.setState({ envStyles: styles });
 }
 
 let analysers: ReturnType<typeof engine.pluginAnalysers> | null = null;
@@ -119,13 +128,13 @@ async function poll(): Promise<void> {
   const r = await request("/poll");
   const buf = await r.arrayBuffer();
   const h = new Float64Array(buf, 0, POLL_HEADER);
-  const [rev, syllables, cursor, sung, note, serial, busyNs, audioNs, , faulted, , female, child, spokenSerial, spokenLine, spokenGeneration, spokenT0, lines, speechCursor, beatStep, beatRunning, beatFollowing, hostBpm, samples, n] = h;
+  const [rev, syllables, cursor, sung, note, serial, busyNs, audioNs, , faulted, , female, child, throat, spokenSerial, spokenLine, spokenGeneration, spokenT0, lines, speechCursor, beatStep, beatRunning, beatFollowing, hostBpm, samples, n] = h;
   if (n > 0) {
     const { t, nPh, nOr } = decodeTelemetry(new Float64Array(buf, 8 * POLL_HEADER, n), new Uint8Array(buf, 8 * (POLL_HEADER + n), TELE_LABELS));
     // a new voice's clock starts from zero: what's on the roll belongs to the old timeline
     if (t.clock < lastClock) clearPluginNotes();
     lastClock = t.clock;
-    engine.receive({ type: "telemetry", t, load: engine.load, body: { female, child }, nPh, nOr, beatStep });
+    engine.receive({ type: "telemetry", t, load: engine.load, body: { female, child, throat }, nPh, nOr, beatStep });
   }
   // the output's samples, after the telemetry and its labels; a slice, because they may not be aligned
   if (samples > 0) {

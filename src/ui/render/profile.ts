@@ -8,6 +8,7 @@ import type { HumanArtic, HumanFrame } from "../../wasm/types.ts";
 import type { Vec } from "./geom.ts";
 import { rotateAbout, dist, catmullRom } from "./geom.ts";
 import type { VoiceModel } from "../analysis.ts";
+import { headFormFor, warpOf } from "./headForm.ts";
 
 /** the visible part of the head, in body cm */
 export const VIEW = { x0: -7.5, x1: 10.25, y0: -4.55, y1: 19.9 };
@@ -216,16 +217,38 @@ export function buildProfile(model: VoiceModel, f: HumanFrame, a: HumanArtic): P
   // the body is 74 %) and a woman's a little larger than her scale, so the vault, the brain and the
   // forehead grow about the anterior skull base; the face below the brow (and the eye) keeps the scale
   const grow = byBody(k, 0, 0.055, 0.243);
+  // a measured head (headForm.ts) grows the vault apart: backwards behind the skull base's front
+  // (from the neck up, over the vault by its own amount), upwards as the body's does
+  const form = headFormFor(model);
   const cranial = (x: number, y: number): [number, number] => {
-    const w = grow * smooth(12.6, 14.5, y) * (1 - smooth(5.5, 8.0, x) * (1 - smooth(15.5, 18.0, y)));
+    const m = smooth(12.6, 14.5, y) * (1 - smooth(5.5, 8.0, x) * (1 - smooth(15.5, 18.0, y)));
+    if (form) {
+      const [gx, gy, gv] = form.grow;
+      const mx = Math.max(m, smooth(6.0, 9.5, y)) * (1 - smooth(-1.0, 3.0, x));
+      const gxe = gx * (1 - smooth(9.5, 13.0, y)) + Math.min(gx, gv) * smooth(9.5, 13.0, y);
+      return [3.0 + (x - 3.0) * (1 + gxe * mx), 13.0 + (y - 13.0) * (1 + gy * m)];
+    }
+    const w = grow * m;
     return [3.0 + (x - 3.0) * (1 + w), 13.0 + (y - 13.0) * (1 + w)];
   };
-  const C = (x: number, y: number) => B(...cranial(occiputX(x, y), y));
+  // a measured head (version 2) carries the template's cranial contents in by its warp instead
+  const warp = form ? warpOf(form) : null;
+  const C = warp ? (x: number, y: number): Vec => { const [X, Y] = warp(x, y); return { x: X, y: Y }; } : (x: number, y: number) => B(...cranial(occiputX(x, y), y));
   const ulOut = f.upperLip.slice(7); // edge → nose
   const llOut = f.lowerLip.slice(7); // edge → chin
-  const neckFront = catmullRom([B(2.3, -4.6), B(2.38, -1.5), B(2.52, 0.4), B(3.0, 1.7), J(5.3, 3.0), J(7.25, 3.35), J(7.95, 4.6), J(7.55, 5.7)], 4);
-  const face = catmullRom([ulOut[ulOut.length - 1], B(7.05, 10.6), B(7.75, 10.78), B(8.75, 11.05), B(9.25, 11.65), B(8.95, 12.6), C(8.35, 13.9), C(7.7, 15.0), C(7.95, 16.1), C(7.9, 18.1), C(6.9, 20.5)], 4);
-  const cranium = catmullRom([C(6.9, 20.5), C(3.0, 22.9), C(-2.2, 22.7), C(-6.9, 19.6), C(-8.7, 15.4), C(-8.4, 12.2), C(-8.2, 10.2), C(-8.35, 7.5), C(-8.55, 4.0), C(-8.7, 0), C(-8.9, -4.6)], 4);
+  // a measured head in place of the template's outline: its points are body points already; the
+  // chin's ride on the jaw (rotated about the condyle, as J does the template's)
+  const condyleAt = t.P(-2.5, 10.5), phi = jawAngle(model, a.jaw);
+  const onJaw = ([x, y]: [number, number]): Vec => (y >= 2.9 ? rotateAbout({ x, y }, condyleAt, phi) : { x, y });
+  const neckFront = form
+    ? catmullRom(form.neckFront.slice(0, -1).map(onJaw), 4) // (its last point is the lower lip's end: the frame's lip goes on from there)
+    : catmullRom([B(2.3, -4.6), B(2.38, -1.5), B(2.52, 0.4), B(3.0, 1.7), J(5.3, 3.0), J(7.25, 3.35), J(7.95, 4.6), J(7.55, 5.7)], 4);
+  const face = form
+    ? catmullRom([ulOut[ulOut.length - 1], ...form.face.slice(1).map(([x, y]) => ({ x, y }))], 4)
+    : catmullRom([ulOut[ulOut.length - 1], B(7.05, 10.6), B(7.75, 10.78), B(8.75, 11.05), B(9.25, 11.65), B(8.95, 12.6), C(8.35, 13.9), C(7.7, 15.0), C(7.95, 16.1), C(7.9, 18.1), C(6.9, 20.5)], 4);
+  const cranium = form
+    ? catmullRom([face[face.length - 1], ...form.cranium.map(([x, y]) => ({ x, y }))], 4)
+    : catmullRom([C(6.9, 20.5), C(3.0, 22.9), C(-2.2, 22.7), C(-6.9, 19.6), C(-8.7, 15.4), C(-8.4, 12.2), C(-8.2, 10.2), C(-8.35, 7.5), C(-8.55, 4.0), C(-8.7, 0), C(-8.9, -4.6)], 4);
   const S = spineOf(k);
   const { vertebrae, arches, discs, cord } = spine(P, k, S);
   const palRaw: [number, number][] = [[1.0, 9.6], [1.8, 9.92], [2.7, 10.18], [3.6, 10.3], [4.4, 10.25], [5.1, 10.05], [5.7, 9.72], [6.15, 9.36], [6.55, 9.15], [7.0, 9.6]];
@@ -273,8 +296,8 @@ export function buildProfile(model: VoiceModel, f: HumanFrame, a: HumanArtic): P
     // the brain with the cerebellum low in the posterior fossa and the brainstem on the clivus, down to the foramen magnum
     brain: catmullRom([C(6.55, 16.3), C(6.75, 18.4), C(5.5, 20.1), C(2.8, 21.4), C(-1.9, 21.3), C(-5.8, 18.8), C(-7.1, 15.4), C(-7.25, 13.0), C(-6.5, 11.3), C(-5.3, 10.3), C(-4.5, 9.95), C(-4.42, 9.6), C(-3.38, 9.6), C(-3.15, 10.2), C(-2.55, 11.6), C(-1.85, 12.85), C(-0.6, 13.65), C(1.0, 14.3), C(4.0, 14.7), C(5.9, 15.4)], 4),
     sulcus: catmullRom([C(5.4, 19.4), C(2.4, 20.5), C(-1.4, 20.4), C(-4.8, 18.4)], 4),
-    eye: ellipse(B(6.5, 15.4), 1.1 * k, 0.95 * k),
-    eyeC: B(6.5, 15.4),
+    eye: ellipse(form ? { x: form.eye[0], y: form.eye[1] } : B(6.5, 15.4), 1.1 * k, 0.95 * k),
+    eyeC: form ? { x: form.eye[0], y: form.eye[1] } : B(6.5, 15.4),
     vertebrae,
     arches,
     discs,

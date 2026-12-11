@@ -8,14 +8,15 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { Anatomy3D } from "../render/anatomy3d.ts";
+import { APP_DRAWING, Anatomy3D, type HeadDrawing } from "../render/anatomy3d.ts";
+import { paper } from "../render/plate.ts";
 import { Petting } from "../render/petting.ts";
 import { drawReadouts } from "../render/readouts.ts";
 import { recording } from "../../song/record.ts";
-import { Glow, label } from "../render/vector.ts";
+import { Glow, ink, label } from "../render/vector.ts";
 import { engine } from "../../audio/AudioEngine.ts";
 import { sameBody } from "../body.ts";
-import { useStore } from "../store.ts";
+import { useStore, type HeadParts } from "../store.ts";
 import { VoiceModel } from "../analysis.ts";
 import { useModel } from "../useModel.ts";
 import { cssScale } from "../useCanvas.ts";
@@ -38,6 +39,12 @@ export interface HeadFeed {
   maxDpr?: number;
   /** which way the head turns to show its face (see Anatomy3D.facing) */
   facing?: 1 | -1;
+}
+
+/** The app's head with the parts left out that the view leaves out. */
+function drawingOf(p: HeadParts): HeadDrawing {
+  const on = (b: boolean) => (b ? 1 : 0);
+  return { ...APP_DRAWING, inner: on(p.inside), bone: on(p.jaw), outline: on(p.skin), shell: on(p.skin), features: on(p.face), parts: { brain: on(p.brain), skull: on(p.skull), spine: on(p.spine), ears: on(p.ears) } };
 }
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
@@ -71,6 +78,7 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
     let gl: THREE.WebGLRenderer;
     try {
       gl = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, alpha: false, powerPreference: "high-performance" });
+      gl.localClippingEnabled = true;
     } catch {
       setFailed(true);
       return;
@@ -196,6 +204,14 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
       // recording a clip: the head without the measurements
       const clean = !feed && recording.on;
       const view = feed ? feed.view : clean ? { ...st.view, calipers: false, grid: false } : (viewRef.current ?? st.view);
+      // the app's own head: ink on paper if the view says, with the parts it shows (a fed head
+      // keeps its body's look)
+      const plate = !feed && !!st.view.plate;
+      r.setPlate(plate);
+      gl.setClearColor(plate ? 0xffffff : 0x000000, 1);
+      if (!feed) r.drawing = drawingOf(st.view.parts);
+      r.surfaces = !feed && (st.view.surfaces ?? true) ? { cut: st.view.cut ?? true, parts: st.view.parts } : null;
+      ink.on = plate;
       r.face.content = pet.content;
       r.face.update(tele, elapsed);
       const m = feed ? feed.model : model.current;
@@ -229,9 +245,17 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
         gl.render(r.scene, camera);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.globalCompositeOperation = "source-over";
-        ctx.fillStyle = "#000";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(glCanvas, 0, 0, canvas.width, canvas.height);
+        if (plate) {
+          // the ink (dark on white) multiplied onto the paper
+          paper(ctx, canvas.width, canvas.height);
+          ctx.globalCompositeOperation = "multiply";
+          ctx.drawImage(glCanvas, 0, 0, canvas.width, canvas.height);
+          ctx.globalCompositeOperation = "source-over";
+        } else {
+          ctx.fillStyle = "#000";
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(glCanvas, 0, 0, canvas.width, canvas.height);
+        }
         cssScale(ctx, w, h);
         if (r.caliper) {
           const [cx, cy] = r.project(r.caliper.x, r.caliper.y, r.caliper.z);
@@ -247,8 +271,10 @@ export function AnatomyView3D(props: { slots?: SlotsFn; info?: InfoFn; showForma
         crown = r.crown(m);
         pet.update(elapsed, [crown.x + r.facing * 7 * crown.cmPx, crown.y + 0.5 * crown.cmPx], crown.cmPx);
         pet.draw(ctx, r.facing, crown.cmPx);
-        glow.apply(canvas, ctx, dpr);
+        // ink doesn't glow
+        if (!plate) glow.apply(canvas, ctx, dpr);
       }
+      ink.on = false;
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);

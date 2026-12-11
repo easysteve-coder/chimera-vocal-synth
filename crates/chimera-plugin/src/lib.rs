@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Instant;
 
 use chimera::phonetics::english::EnglishG2P;
+use chimera::phonetics::sing::VIBRATO_ENVELOPE;
 use chimera::voice::human_voice::DEFAULT_SOURCE;
 use nih_plug::prelude::*;
 
@@ -111,11 +112,43 @@ pub struct ChimeraParams {
     /// on ("Live"), every note sounds the moment it is played, with no latency, as for playing in
     #[id = "live"]
     pub live: BoolParam,
+    /// Sing: how long a gap between two notes is sung through, as if the keys had overlapped
+    /// (0: every gap ends the note; 100 %: gaps up to `LEGATO_BRIDGE`)
+    #[id = "legato"]
+    pub legato: FloatParam,
+    /// how a held vowel's vibrato comes in: its delay and its rise (s)
+    #[id = "vibrato_delay"]
+    pub vibrato_delay: FloatParam,
+    #[id = "vibrato_rise"]
+    pub vibrato_rise: FloatParam,
+    /// the ways of singing's envelope: from each new note the dials switched on below wait the
+    /// delay at 0, then rise to where they are set (s)
+    #[id = "env_delay"]
+    pub env_delay: FloatParam,
+    #[id = "env_rise"]
+    pub env_rise: FloatParam,
+    #[id = "env_whisper"]
+    pub env_whisper: BoolParam,
+    #[id = "env_falsetto"]
+    pub env_falsetto: BoolParam,
+    #[id = "env_belt"]
+    pub env_belt: BoolParam,
+    #[id = "env_scream"]
+    pub env_scream: BoolParam,
+    #[id = "env_chaos"]
+    pub env_chaos: BoolParam,
+    #[id = "env_growl"]
+    pub env_growl: BoolParam,
     #[persist = "settings"]
     pub settings: RwLock<Settings>,
     /// the editor window's size (points)
     #[persist = "window"]
     pub window: RwLock<(u32, u32)>,
+}
+
+/// A time in seconds, shown in milliseconds.
+fn seconds(name: &str, default: f64, min: f32, max: f32) -> FloatParam {
+    FloatParam::new(name, default as f32, FloatRange::Skewed { min, max, factor: FloatRange::skew_factor(-1.0) }).with_unit(" ms").with_value_to_string(Arc::new(|v| format!("{:.0}", v * 1000.0))).with_string_to_value(Arc::new(|t| t.trim().trim_end_matches("ms").trim().parse::<f32>().ok().map(|v| v / 1000.0)))
 }
 
 fn percent(name: &str, default: f64) -> FloatParam {
@@ -146,6 +179,18 @@ impl Default for ChimeraParams {
             restart: BoolParam::new("Restart Lyrics On Play", true),
             mpe: BoolParam::new("MPE", true),
             live: BoolParam::new("Live Timing", false),
+            legato: percent("Legato", 0.5),
+            // from 80 ms before the vowel: how it always bloomed (a project from before it sings so)
+            vibrato_delay: seconds("Vibrato Delay", 0.0, VIBRATO_ENVELOPE.delay as f32, 2.0),
+            vibrato_rise: seconds("Vibrato Rise", VIBRATO_ENVELOPE.rise, 0.01, 2.0),
+            env_delay: seconds("Style Delay", 0.0, 0.0, 2.0),
+            env_rise: seconds("Style Rise", 0.0, 0.0, 3.0),
+            env_whisper: BoolParam::new("Envelope Whisper", false),
+            env_falsetto: BoolParam::new("Envelope Falsetto", false),
+            env_belt: BoolParam::new("Envelope Belt", false),
+            env_scream: BoolParam::new("Envelope Scream", true),
+            env_chaos: BoolParam::new("Envelope Chaos", true),
+            env_growl: BoolParam::new("Envelope Growl", true),
             settings: RwLock::new(Settings::default()),
             window: RwLock::new(bridge::WINDOW_DEFAULT),
         }
@@ -174,6 +219,12 @@ impl ChimeraParams {
             restart: self.restart.value(),
             mpe: self.mpe.value(),
             live: self.live.value(),
+            legato: self.legato.value(),
+            vibrato_delay: self.vibrato_delay.value(),
+            vibrato_rise: self.vibrato_rise.value(),
+            env_delay: self.env_delay.value(),
+            env_rise: self.env_rise.value(),
+            env_styles: [self.env_whisper.value(), self.env_falsetto.value(), self.env_belt.value(), self.env_scream.value(), self.env_chaos.value(), self.env_growl.value()],
         }
     }
 }
@@ -234,8 +285,17 @@ impl Plugin for Chimera {
         for id in ["whisper", "falsetto", "belt", "scream", "chaos", "growl"] {
             state.params.entry(id.to_string()).or_insert(nih_plug::wrapper::state::ParamValue::F32(0.0));
         }
-        // and it was timed for the track
+        // and it was timed for the track, and sang every gap between notes as a gap
         state.params.entry("live".to_string()).or_insert(nih_plug::wrapper::state::ParamValue::Bool(false));
+        state.params.entry("legato".to_string()).or_insert(nih_plug::wrapper::state::ParamValue::F32(0.0));
+        // and had no envelopes: its vibrato bloomed as the defaults do, its styles stood still
+        use nih_plug::wrapper::state::ParamValue;
+        for (id, v) in [("vibrato_delay", VIBRATO_ENVELOPE.delay as f32), ("vibrato_rise", VIBRATO_ENVELOPE.rise as f32), ("env_delay", 0.0), ("env_rise", 0.0)] {
+            state.params.entry(id.to_string()).or_insert(ParamValue::F32(v));
+        }
+        for (id, on) in [("env_whisper", false), ("env_falsetto", false), ("env_belt", false), ("env_scream", true), ("env_chaos", true), ("env_growl", true)] {
+            state.params.entry(id.to_string()).or_insert(ParamValue::Bool(on));
+        }
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
