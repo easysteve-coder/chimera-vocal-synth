@@ -8,6 +8,7 @@
 
 pub mod features;
 pub mod fit;
+pub mod tsp;
 
 use crate::js::fixed;
 use crate::{Ctx, FS};
@@ -365,10 +366,11 @@ struct Args {
     jobs: usize,
     n: usize,
     seed: u32,
+    speakers: Option<String>,
 }
 
 fn parse(a: &[String]) -> Result<Args, String> {
-    let mut o = Args { rest: Vec::new(), vowels: "a,e,i,o,u".into(), out: None, report: None, experimental: false, source: false, budget: BUDGET, jobs: 5, n: 6, seed: 1 };
+    let mut o = Args { rest: Vec::new(), vowels: "a,e,i,o,u".into(), out: None, report: None, experimental: false, source: false, budget: BUDGET, jobs: 5, n: 6, seed: 1, speakers: None };
     let mut it = a.iter();
     while let Some(x) = it.next() {
         let mut val = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} wants a value"));
@@ -381,6 +383,7 @@ fn parse(a: &[String]) -> Result<Args, String> {
             "--budget" => o.budget = val("--budget")?.parse().map_err(|_| "--budget wants a number of renders")?,
             "--jobs" => o.jobs = val("--jobs")?.parse().map_err(|_| "--jobs wants a number")?,
             "--n" => o.n = val("--n")?.parse().map_err(|_| "--n wants a number")?,
+            "--speakers" => o.speakers = Some(val("--speakers")?),
             "--seed" => o.seed = val("--seed")?.parse().map_err(|_| "--seed wants a number")?,
             s if s.starts_with("--") => return Err(format!("match: unknown flag {s}")),
             _ => o.rest.push(x.clone()),
@@ -400,6 +403,9 @@ pub fn run(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let o = parse(a)?;
     if o.rest.first().is_some_and(|r| r == "identify") {
         return identify_cmd(ctx, &o);
+    }
+    if o.rest.first().is_some_and(|r| r == "tsp") {
+        return tsp::run(&o.rest, o.speakers.as_deref(), o.source, o.experimental, o.budget, o.jobs);
     }
     let path = o.rest.first().ok_or("usage: chimera match <recording.wav> [--vowels a,e,i,o,u] [--out preset.json] [--experimental] [--source]")?;
     let labels = vowel_symbols(&o.vowels)?;

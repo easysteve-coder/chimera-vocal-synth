@@ -44,6 +44,8 @@ usage: chimera <command> [args] [--float]
                  measure alike: a voice preset and a report; docs/matching.md)
   match identify [outdir] [--n 6] [--budget renders] [--seed s] [--source]
                  (the same on CHIMERA voices with known settings: recovered against true)
+  match tsp      [tsp-dir] [outdir] [--speakers FA,MA,…] [--budget renders]
+                 (the real TSP speakers, their stressed vowels pooled from the alignment)
   calibrate vowels     [male|female|child|all] [--missing] [--out file]
                        (--missing: fit only vowels the table lacks; existing entries stay untouched)
   calibrate consonants [--out file]
