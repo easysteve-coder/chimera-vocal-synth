@@ -98,6 +98,7 @@ cargo run --release -p chimera-cli -- render speech|text|song|notes|beatbox|crea
 cargo run --release -p chimera-cli -- diagnose       # nasal leakage, formants, bandwidths, pitch
 cargo run --release -p chimera-cli -- compare csd    # against a real singer (docs/csd-comparison.md)
 cargo run --release -p chimera-cli -- compare tsp    # against 23 real speakers (docs/speech-comparison.md)
+cargo run --release -p chimera-cli -- match me.wav   # a body and voice traits that sound like a recording (docs/matching.md)
 bun tools/spectrogram.ts in.wav out.png
 bun tools/musicxml-to-notes.ts score.mxl P1 --out p1.json   # a score's part → `render notes` melody
 ```
@@ -118,6 +119,8 @@ bun tools/musicxml-to-notes.ts score.mxl P1 --out p1.json   # a score's part →
 - [docs/turkish.md](docs/turkish.md): how Turkish text is read: k, g and l, ğ, stress.
 - [docs/finnish.md](docs/finnish.md): how Finnish text is read: vowel calibration, diphthongs, quantity, clusters.
 - [docs/german.md](docs/german.md): how German text is read: vowel length, schwa, vocalised r, stress.
+- [docs/matching.md](docs/matching.md): fitting the body and voice traits to a recording of a
+  person's held vowels (analysis by synthesis; not a voice clone).
 - [docs/hill-climb/](docs/hill-climb/): the rules and log for tuning the voice one measured
   step at a time.
 - [docs/rig.md](docs/rig.md): the body rig the 3D head can be worn on.
