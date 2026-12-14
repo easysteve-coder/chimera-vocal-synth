@@ -553,11 +553,13 @@ try {
     return Math.max(...out);
   });
   await until("it's quiet before the pads", async () => (await level()) < -80);
+  // a hit's loudest bin: -70 dB before the output gain went from 5.5e-7 to 2.0e-7 (-8.8 dB)
+  const HIT_DB = -70 + 20 * Math.log10(2.0 / 5.5);
   await page.locator(".pad", { hasText: "Kick" }).first().dispatchEvent("pointerdown");
-  await until("a pad plays its sound", async () => (await level()) > -70);
+  await until("a pad plays its sound", async () => (await level()) > HIT_DB);
   await until("and it ends", async () => (await level()) < -80);
   await host("note", 36);
-  await until("a drum note plays its pad", async () => (await level()) > -70);
+  await until("a drum note plays its pad", async () => (await level()) > HIT_DB);
   await host("off", 36);
   await until("and it ends by itself", async () => (await level()) < -80);
   await host("note", 72);
