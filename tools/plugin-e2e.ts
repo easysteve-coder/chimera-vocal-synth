@@ -187,6 +187,10 @@ try {
   await until("host automation moves the volume slider", async () => Number(await page.locator(".volume input").inputValue()) === 0);
   await host("param", "gain=0");
 
+  // ---- the voice workshop opens beside the body pad (closed, the header keeps its height)
+  check("the voice workshop starts closed", (await page.locator(".voice-workshop").count()) === 0);
+  await page.locator(".workshop-toggle").click();
+  await until("and opens", async () => (await page.locator(".voice-workshop").count()) === 1);
   // ---- the throat dial: a host parameter, turned live (the note goes on), experimental marked
   const throat = page.getByRole("slider", { name: "Throat length" });
   await throat.focus();
@@ -203,10 +207,29 @@ try {
   await until("host automation turns the dial", async () => (await throat.getAttribute("aria-valuetext")) === "+5.0 cm, Experimental");
   check("and marks it experimental", (await page.locator(".throat-dial.warned .enc-warning").isVisible()) && (await page.locator(".throat-dial .enc-zone").count()) === 2);
   await until("the sounding voice turns with it, the note going on", async () => Math.abs((await tele())!.body.throat - 5) < 1e-4 && (await tele())!.voicing > 0.3);
-  await page.locator(".throat-control").screenshot({ path: `${outDir}/throat-experimental.png` });
+  await page.locator(".trait-throat").screenshot({ path: `${outDir}/throat-experimental.png` });
   await host("off", 60);
   await host("param", "throat=0");
   await until("and back", async () => (await throat.getAttribute("aria-valuetext")) === "±0.0 cm");
+
+  // ---- the other voice traits: host parameters too, both ways; Reset to body clears them all
+  const size = page.getByRole("slider", { name: "Tract size" });
+  await size.focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await until("the size dial moves the host parameter", async () => (await params()).size === -2);
+  await until("and its gesture ends", async () => (await (await host("gestures")).text()).includes("end size"));
+  await host("param", "nasal=0.4");
+  await until("host automation turns the nasal dial, marked experimental", async () => (await page.getByRole("slider", { name: "Nasal leak" }).getAttribute("aria-valuetext")) === "0.40 cm², Experimental" && (await page.locator(".nasal-dial.warned").count()) === 1);
+  await host("param", "open=-5");
+  await until("and the open phase dial", async () => (await page.getByRole("slider", { name: "Open phase" }).getAttribute("aria-valuetext")) === "−5 pt");
+  await page.locator(".voice-workshop").screenshot({ path: `${outDir}/voice-workshop.png` });
+  await page.locator(".workshop-reset").click();
+  await until("Reset to body sets every trait back to 0", async () => {
+    const p = await params();
+    return p.size === 0 && p.nasal === 0 && p.open === 0 && p.folds === 0 && p.throat === 0;
+  });
+  check("and the reset is spent", await page.locator(".workshop-reset").isDisabled());
 
   // ---- the body
   await page.getByRole("radio", { name: "Female" }).click();

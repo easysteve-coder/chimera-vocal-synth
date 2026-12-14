@@ -411,9 +411,20 @@ impl Bridge {
                 shared.edit(|p| p.cursor = Some(index));
             }
             Command::Body { body } => {
-                // the throat is the host parameter's, whatever the page sent
-                let throat = self.host.values().into_iter().find(|(id, _)| id == "throat").map_or(self.params.throat.value(), |(_, v)| v);
-                let body = BodyMix { throat: (throat as f64 * 1e4).round() / 1e4, ..body }.clamped();
+                // the voice traits are the host parameters', whatever the page sent
+                let host = self.host.values();
+                let mut traits = self.params.voice();
+                for (id, v) in host {
+                    match id.as_str() {
+                        "throat" => traits.throat = v,
+                        "size" => traits.size = v,
+                        "folds" => traits.folds = v,
+                        "open" => traits.open = v,
+                        "nasal" => traits.nasal = v,
+                        _ => {}
+                    }
+                }
+                let body = body.clamped().with_traits_of(traits.traits());
                 {
                     let mut s = settings();
                     s.body = body;

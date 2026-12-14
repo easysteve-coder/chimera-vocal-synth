@@ -27,7 +27,7 @@ mod editor;
 pub mod http;
 pub mod speech;
 
-use chimera::anatomy::human::BodyMix;
+use chimera::anatomy::human::{BodyMix, VoiceTrait};
 use chimera::engine::Engine;
 
 use self::core::{BEND_RANGE, BEND_RANGE_MAX, BREATH_MAX, Core, Event, MIN_SAMPLE_RATE, Prepared, RING_PARAM_DEF, SETTINGS_VERSION, Settings, Shared, Transport, VoiceParams, artic_param_defs, default_tip};
@@ -245,6 +245,17 @@ pub struct ChimeraParams {
     /// lands 5, 7, 10, 14, 17, 20 and 23 just under, so a fifth became a tritone.
     #[id = "bend_range"]
     pub bend_range: FloatParam,
+    /// the person's other voice traits (`VoiceTrait`, after the throat): the vocal tract's size,
+    /// the vocal folds' length and open phase, the soft palate's leak into the nose. Turned in the
+    /// playing voice; past what a person has they are experimental, and say so
+    #[id = "size"]
+    pub size: FloatParam,
+    #[id = "folds"]
+    pub folds: FloatParam,
+    #[id = "open"]
+    pub open: FloatParam,
+    #[id = "nasal"]
+    pub nasal: FloatParam,
     #[persist = "settings"]
     pub settings: PersistedSettings,
     /// the editor window's size (points)
@@ -257,19 +268,29 @@ fn seconds(name: &str, default: f64, min: f32, max: f32) -> FloatParam {
     FloatParam::new(name, default as f32, FloatRange::Skewed { min, max, factor: FloatRange::skew_factor(-1.0) }).with_unit(" ms").with_value_to_string(Arc::new(|v| format!("{:.0}", v * 1000.0))).with_string_to_value(Arc::new(|t| t.trim().trim_end_matches("ms").trim().parse::<f32>().ok().map(|v| v / 1000.0)))
 }
 
-/// The throat (cm): "+1.2 cm", and past what a person has "+5.0 cm (experimental)". The unit is
-/// part of the value's text (not `with_unit`, which a host would put after the mark).
+/// The throat (cm): "+1.2 cm", and past what a person has "+5.0 cm (experimental)".
 pub fn throat_param() -> FloatParam {
-    let (lo, hi) = BodyMix::THROAT_RANGE;
-    FloatParam::new("Throat Length", 0.0, FloatRange::Linear { min: lo as f32, max: hi as f32 })
-        .with_step_size(0.1)
-        .with_value_to_string(Arc::new(|v| {
-            let v = (v * 10.0).round() / 10.0;
-            let sign = if v > 0.0 { "+" } else if v < 0.0 { "-" } else { "" };
-            let mark = if BodyMix::throat_experimental(v as f64) { " (experimental)" } else { "" };
-            format!("{sign}{:.1} cm{mark}", v.abs())
+    trait_param(VoiceTrait::Throat)
+}
+
+/// A voice trait's parameter (`VoiceTrait::spec`: its name, range and step; 0, the body's own, by
+/// default): "+1.2 cm", "-5 %", "+3 pt", "0.12 cm2", and past what a person has "… (experimental)".
+/// The unit is part of the value's text (not `with_unit`, which a host would put after the mark).
+pub fn trait_param(t: VoiceTrait) -> FloatParam {
+    let s = t.spec();
+    let digits = (-(s.step.log10() + 1e-9).floor()).max(0.0) as usize;
+    let unit = if s.unit == "cm²" { "cm2" } else { s.unit };
+    let signed = t != VoiceTrait::Nasal;
+    FloatParam::new(s.name, 0.0, FloatRange::Linear { min: s.range.0 as f32, max: s.range.1 as f32 })
+        .with_step_size(s.step as f32)
+        .with_value_to_string(Arc::new(move |v| {
+            let p = 10f32.powi(digits as i32);
+            let v = (v * p).round() / p;
+            let sign = if !signed || v == 0.0 { "" } else if v > 0.0 { "+" } else { "-" };
+            let mark = if t.experimental(v as f64) { " (experimental)" } else { "" };
+            format!("{sign}{:.digits$} {unit}{mark}", v.abs())
         }))
-        .with_string_to_value(Arc::new(|t| t.trim().trim_end_matches("(experimental)").trim().trim_end_matches("cm").trim().trim_start_matches('+').parse::<f32>().ok()))
+        .with_string_to_value(Arc::new(move |text| parse_finite(text.trim().trim_end_matches("(experimental)").trim().trim_end_matches(unit).trim().trim_start_matches('+'))))
 }
 /// Parse a finite float, rejecting `NaN` and `±inf` (which serialize to JSON `null` and make saved
 /// projects unloadable).
@@ -353,6 +374,10 @@ impl ChimeraParams {
             env_chaos: BoolParam::new("Envelope Chaos", true),
             env_growl: BoolParam::new("Envelope Growl", true),
             throat: throat_param(),
+            size: trait_param(VoiceTrait::Size),
+            folds: trait_param(VoiceTrait::Folds),
+            open: trait_param(VoiceTrait::Open),
+            nasal: trait_param(VoiceTrait::Nasal),
             rounding: percent("Rounding", 1.0 - NEUTRAL.lip_width),
             lips_open: cm("Lips Open", NEUTRAL.lip_ap, -0.4, 2.4, 1),
             lip_protrude: cm("Lip Protrude", NEUTRAL.lip_prot, -0.2, 1.5, 1),
@@ -420,6 +445,10 @@ impl ChimeraParams {
             env_rise: self.env_rise.value(),
             env_styles: [self.env_whisper.value(), self.env_falsetto.value(), self.env_belt.value(), self.env_scream.value(), self.env_chaos.value(), self.env_growl.value()],
             throat: self.throat.value(),
+            size: self.size.value(),
+            folds: self.folds.value(),
+            open: self.open.value(),
+            nasal: self.nasal.value(),
             rounding: self.rounding.value(),
             lips_open: self.lips_open.value(),
             lip_protrude: self.lip_protrude.value(),
@@ -475,6 +504,10 @@ fn fork_defaults(state: &mut PluginState) {
     // and kept its throat in its settings (version 1): it becomes the parameter's value
     if !state.params.contains_key("throat") {
         state.params.insert("throat".to_string(), ParamValue::F32(saved_throat(state.fields.get("settings").map(String::as_str)) as f32));
+    }
+    // and had no other voice traits: its voice is the body's own
+    for t in VoiceTrait::ALL {
+        state.params.entry(t.spec().id.to_string()).or_insert(ParamValue::F32(0.0));
     }
 }
 

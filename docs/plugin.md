@@ -309,6 +309,11 @@ Host parameters (automatable; IDs are permanent once released):
   `env_delay`, `env_rise` and the six envelope switches `env_whisper` … `env_growl`; and `throat`
   (shown as "Throat Length": the throat's length beyond the body's own, cm, turned in the playing
   voice; not to be confused with the Play-mode throat articulators below).
+- **Voice traits (after `bend_range`, so released indices keep their places):** `size` ("Tract
+  Size", −25..+30 %), `folds` ("Fold Length", −50..+60 %), `open` ("Open Phase", −20..+20 points of
+  open quotient) and `nasal` ("Nasal Leak", 0..0.6 cm²), all 0 (the body's own) by default. With
+  `throat` they are the person's voice traits (`VoiceTrait`, docs/architecture.md §3); see **Voice
+  traits** below.
 - **Play-mode mouth, tongue and throat (since upstream's Settings v2, full engine/2D-handle ranges):**
   `rounding` (`1 − lipWidth`, 0..100 %, default 50 %), `lips_open` (`lipAp`, −0.4..2.4 cm, default 0.7),
   `lip_protrude` (`lipProt`, −0.2..1.5 cm, default 0.2), `jaw` (−0.1..2.6 cm, default 0.6),
@@ -385,6 +390,19 @@ swaps it in once the voice is asleep (quiet), without ending a note. A project f
 parameter (upstream's, or this fork's 0.2.1-de1) keeps the throat its settings held
 (`body.throat`, by `migrate_state`). Not to be confused with the Play-mode throat articulators
 (`larynx`, `false_folds`, `ring`), which shape the throat without lengthening it.
+
+**Voice traits** (`throat`, `size`, `folds`, `open`, `nasal`; the page's VOICE row under the body
+pad) are a person's measures on top of the body blend, each 0 on the body's own and clamped into
+its range (`VoiceTrait::spec`). Inside the realistic part (Throat −1.5..3 cm, Size ±10 %, Folds
+±20 %, Open −8..10 points, Nasal 0..0.2 cm²) a person has them; past it the text reads
+"(experimental)" and the dial's scale is red there. Every one turns in the playing voice on the
+audio thread (`Engine::set_traits`, the throat's 30 ms glide, no allocation), so it can move
+while a note sounds and be automated. Only a new Size, or a throat past the voice's sections,
+asks for a rebuild: the same `THROAT_REST` (300 ms after the last trait moved), background build
+and swap-in once the voice is asleep as for the throat. The page's Body command takes the traits
+from the host parameters, whatever the page sent. A project saved before them (none of the four
+named) gets 0 for each in `migrate_state`, so it sounds as it did, whatever the instance was set
+to; `Settings` stays version 3 (the traits never lived in it).
 
 ## The bridge
 

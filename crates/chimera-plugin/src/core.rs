@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
-use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix, NEUTRAL, rest_tip};
+use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix, NEUTRAL, VoiceTrait, rest_tip};
 use chimera::control::score::{Gesture, Label};
 use chimera::control::singer::{Singer, note_pressure, syllables_from};
 use chimera::engine::{Engine, SUB_BLOCK};
@@ -53,8 +53,9 @@ const EXPR_GLIDE: f64 = 0.012;
 const EXPR_STEP: usize = 64;
 /// Telemetry snapshots a second, while someone is watching (as the browser's ~60 Hz).
 const TELEMETRY_RATE: f64 = 60.0;
-/// A throat turned past what the playing voice's sections fit is rebuilt (off the audio thread)
-/// once the parameter has rested this long (s); the new voice goes in when the old one is quiet.
+/// A throat turned past what the playing voice's sections fit, or a new tract size, is rebuilt
+/// (off the audio thread) once the voice traits have rested this long (s); the new voice goes in
+/// when the old one is quiet.
 pub const THROAT_REST: f64 = 0.3;
 /// A poll keeps telemetry flowing for this long (s).
 const WATCH_TIME: f64 = 0.25;
@@ -352,6 +353,11 @@ pub struct VoiceParams {
     pub env_styles: [bool; 6],
     /// the throat's length beyond the body's own (cm, `BodyMix::throat`), turned in the playing voice
     pub throat: f32,
+    /// the other voice traits (`VoiceTrait`: size %, folds %, open points, nasal cm²), turned the same way
+    pub size: f32,
+    pub folds: f32,
+    pub open: f32,
+    pub nasal: f32,
     /// Play-mode mouth, tongue and throat articulators (in host parameter units)
     pub rounding: f32,
     pub lips_open: f32,
@@ -403,6 +409,10 @@ impl Default for VoiceParams {
             env_rise: 0.0,
             env_styles: [false, false, false, true, true, true],
             throat: 0.0,
+            size: 0.0,
+            folds: 0.0,
+            open: 0.0,
+            nasal: 0.0,
             rounding: (1.0 - NEUTRAL.lip_width) as f32,
             lips_open: NEUTRAL.lip_ap as f32,
             lip_protrude: NEUTRAL.lip_prot as f32,
@@ -419,6 +429,15 @@ impl Default for VoiceParams {
             larynx: NEUTRAL.larynx as f32,
             false_folds: NEUTRAL.ventricular as f32,
         }
+    }
+}
+
+impl VoiceParams {
+    /// The voice traits these parameters set (a `BodyMix` whose blend is the male's: take them
+    /// with `BodyMix::with_traits_of`), each as the f64 it stands for ([`exact`]).
+    pub fn traits(&self) -> BodyMix {
+        let b = BodyMix::MALE;
+        b.with(VoiceTrait::Throat, exact(self.throat)).with(VoiceTrait::Size, exact(self.size)).with(VoiceTrait::Folds, exact(self.folds)).with(VoiceTrait::Open, exact(self.open)).with(VoiceTrait::Nasal, exact(self.nasal))
     }
 }
 
@@ -962,8 +981,8 @@ pub struct Core {
     /// samples until the next telemetry snapshot
     tele_due: i64,
     tele_every: i64,
-    /// when the throat last moved (on `clock`), and whether a voice for it has been asked for
-    throat_moved: u64,
+    /// when a voice trait last moved (on `clock`), and whether a voice for them has been asked for
+    traits_moved: u64,
     voice_asked: bool,
 }
 
@@ -984,7 +1003,7 @@ impl Core {
         drop(frame);
 
         // the throat is a host parameter: the voice is built for its value
-        let body = BodyMix { throat: exact(params.throat), ..settings.body }.clamped();
+        let body = settings.body.with_traits_of(params.traits());
         engine.set_body(body);
         // an instance that isn't sounding costs nothing: a host with several of them on one audio
         // thread had each simulate an idle airway at full cost
@@ -1060,7 +1079,7 @@ impl Core {
             was_track: false,
             tele_due: 0,
             tele_every: (sample_rate / TELEMETRY_RATE) as i64,
-            throat_moved: 0,
+            traits_moved: 0,
             voice_asked: false,
         };
         core.engine.set_source(&SourcePatch { f0: Some(settings.f0), voiced: Some(settings.voiced), ..Default::default() });
@@ -1580,7 +1599,7 @@ impl Core {
         let Ok(mut p) = shared.pending.try_lock() else { return };
         shared.dirty.store(false, Ordering::Release);
         if p.voice_when_quiet && p.voice.is_some() && !self.engine.asleep() {
-            // a throat's rebuild waits for silence: look again next block
+            // a voice trait's rebuild waits for silence: look again next block
             shared.dirty.store(true, Ordering::Release);
         } else if let Some((mut voice, body)) = p.voice.take() {
             // the new voice has no score: a sung note would hang, and its coda has nowhere to go
@@ -1784,11 +1803,12 @@ impl Core {
         let tip_free_changed = tip_free != self.tip_free;
         self.tip_free = tip_free;
         self.intake(shared);
-        // the throat turns the playing voice's pharynx, also while a note sounds (no new voice)
-        let throat = BodyMix::with_throat(0.0, 0.0, exact(params.throat)).throat;
-        if throat != self.engine.info().body.throat {
-            self.engine.set_throat(throat);
-            self.throat_moved = self.clock;
+        // the voice traits turn the playing voice (the throat its pharynx, …), also while a note
+        // sounds (no new voice)
+        let now = self.engine.info().body;
+        if now.with_traits_of(params.traits()) != now {
+            self.engine.set_traits(params.traits());
+            self.traits_moved = self.clock;
             self.voice_asked = false;
         }
         if params_changed || tip_free_changed {
@@ -2205,11 +2225,12 @@ impl Core {
 
     /// End of a block of `samples`: tell the editor where things are.
     /// The body to build a new voice for (off the audio thread, then
-    /// [`Shared::send_throat_voice`]), once: the throat has rested [`THROAT_REST`] and the playing
-    /// voice's sections no longer fit it (`Engine::wants_rebuild`). Allocates nothing.
+    /// [`Shared::send_throat_voice`]), once: the voice traits have rested [`THROAT_REST`] and the
+    /// playing voice no longer fits them (the throat's sections or the tract's size:
+    /// `Engine::wants_rebuild`). Allocates nothing.
     pub fn wants_voice(&mut self) -> Option<BodyMix> {
         let rest = (THROAT_REST * self.engine.sample_rate) as u64;
-        if self.voice_asked || self.clock < self.throat_moved + rest || !self.engine.wants_rebuild() {
+        if self.voice_asked || self.clock < self.traits_moved + rest || !self.engine.wants_rebuild() {
             return None;
         }
         self.voice_asked = true;

@@ -1978,16 +1978,17 @@ fn automating_every_articulator_parameter_moves_the_engine_in_play() {
     assert_eq!(cp.voice(), VoiceParams::default(), "VoiceParams::default matches ChimeraParams::default");
 
     let param_list = cp.param_map();
-    assert_eq!(param_list.len(), 48, "14 base + 18 of this fork's + 15 articulator parameters + bend range");
+    assert_eq!(param_list.len(), 52, "14 base + 18 of this fork's + 15 articulator parameters + bend range + 4 voice traits");
     // some hosts key saved automation by index, not id: the parameters this fork released
     // (fork-v0.2.1-de1) keep their places, and newer ones go after them: this fork's throat, then
-    // upstream's articulators and bend range in upstream's order
+    // upstream's articulators and bend range in upstream's order, then the voice traits after the
+    // throat
     let released = ["gain", "vibrato", "vibrato_rate", "breath", "pressed", "bright", "breathy", "rough", "fry", "whisper", "falsetto", "belt", "scream", "chaos", "growl", "glide", "ring", "restart", "mpe", "live", "legato", "vibrato_delay", "vibrato_rise", "env_delay", "env_rise", "env_whisper", "env_falsetto", "env_belt", "env_scream", "env_chaos", "env_growl"];
     let order: Vec<&str> = param_list.iter().map(|(id, _, _)| id.as_str()).collect();
     assert_eq!(order[..released.len()], released, "released parameters keep their order");
-    assert_eq!(order[released.len()..], ["throat", "rounding", "lips_open", "lip_protrude", "jaw", "tongue_x", "tongue_y", "tongue_tip_x", "tongue_tip_y", "tongue_root", "tip_curl", "labiodental", "lateral", "soft_palate", "larynx", "false_folds", "bend_range"], "then the new ones");
+    assert_eq!(order[released.len()..], ["throat", "rounding", "lips_open", "lip_protrude", "jaw", "tongue_x", "tongue_y", "tongue_tip_x", "tongue_tip_y", "tongue_root", "tip_curl", "labiodental", "lateral", "soft_palate", "larynx", "false_folds", "bend_range", "size", "folds", "open", "nasal"], "then the new ones");
     let map: std::collections::HashMap<_, _> = param_list.into_iter().map(|(id, ptr, _)| (id, ptr)).collect();
-    assert_eq!(map.len(), 48, "all 48 parameter IDs are distinct");
+    assert_eq!(map.len(), 52, "all 52 parameter IDs are distinct");
 
     // Every articulator parameter exists with matching defaults, ARTIC_SPECS bounds, clean string
     // round-trips, and rejects non-finite text (NaN/inf would serialize to JSON null and corrupt saves).
@@ -2739,7 +2740,7 @@ fn clap_abi_rejects_non_finite_text_preserves_v1_poses_and_persists_tip_pin() {
     };
 
     let inst = ClapInstance::new(&host);
-    assert_eq!(inst.by_name.len(), 48);
+    assert_eq!(inst.by_name.len(), 52);
 
     // 1. Non-finite text must be rejected across all new parameters (previously NaN cm2 produced
     //    `"soft_palate":{"f32":null}` and broke state reload)

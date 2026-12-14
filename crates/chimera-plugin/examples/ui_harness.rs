@@ -81,6 +81,10 @@ fn voice_params(v: &HashMap<String, f32>) -> VoiceParams {
         env_rise: g("env_rise"),
         env_styles: ["env_whisper", "env_falsetto", "env_belt", "env_scream", "env_chaos", "env_growl"].map(|id| g(id) > 0.5),
         throat: g("throat"),
+        size: g("size"),
+        folds: g("folds"),
+        open: g("open"),
+        nasal: g("nasal"),
         rounding: g("rounding"),
         lips_open: g("lips_open"),
         lip_protrude: g("lip_protrude"),
@@ -191,7 +195,7 @@ fn main() {
                 }
                 core.render(&mut buf);
                 core.end_block(buf.len(), &shared);
-                // a throat turned past the voice's sections: rebuilt off this thread, as nih-plug's background task does
+                // a throat or size turned past what the voice was built for: rebuilt off this thread, as nih-plug's background task does
                 if let Some(body) = core.wants_voice() {
                     let shared = shared.clone();
                     std::thread::spawn(move || shared.send_throat_voice(chimera::engine::Engine::prepare_voice(fs, body), body));
