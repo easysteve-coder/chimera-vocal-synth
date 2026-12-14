@@ -93,6 +93,9 @@ fn effort_at(pressure: f64) -> f64 {
 /// The false folds in a scream: how far their swing reaches the gap (0 → full, over this span of
 /// the dial), and how strongly the glottal pulse pumps them (0.92 locks them at half the rate at
 /// any pitch; reached at half the dial). Set by measurement (tests/voice_styles.rs).
+/// How long a live throat change takes to settle (s, the one-pole's time constant): a dial
+/// turned while a note sounds slides the formants rather than stepping them (a step clicks).
+pub const PHARYNX_GLIDE: f64 = 0.03;
 const VF_DEPTH: (f64, f64) = (0.1, 0.6);
 const VF_PUMP: f64 = 0.92;
 /// A full scream's breath: the lungs' pressure x (1 + this), at most the cap (cmH₂O): 9 cmH₂O
@@ -393,6 +396,10 @@ pub struct HumanVoice {
     /// the lung port's flow below its corner (cm³/s)
     lung_flow: f64,
     f0: f64,
+    /// radiated flow to output. Leaves the limiter (a 0.75 peak) headroom for dynamics: a sung
+    /// "ah" at A3 on the default 7.2 cmH2O peaks near -9 dBFS, and at 10.8 (velocity 127) still
+    /// under the limiter. At 5.5e-7 it was in the limiter from 6 cmH2O on, which flattened every
+    /// louder breath (velocity, aftertouch, the Breath dial) to one level.
     pub output_gain: f64,
     dc_x: f64,
     dc_y: f64,
@@ -425,6 +432,10 @@ pub struct HumanVoice {
     pub max_penetration: f64,
     /// pitch bend (ratio), on top of whatever sets the pitch
     pub bend: f64,
+    /// the pharynx factor a live throat change glides to (`set_pharynx`), and the glide's
+    /// one-pole coefficient per control step
+    ph_target: f64,
+    ph_coef: f64,
 }
 
 /// How many times the airway is oversampled at this output rate: the smallest factor that puts
@@ -481,7 +492,7 @@ impl HumanVoice {
             p_lung_step: 0.0,
             lung_flow: 0.0,
             f0: DEFAULT_SOURCE.f0,
-            output_gain: 5.5e-7,
+            output_gain: 2.0e-7,
             dc_x: 0.0,
             dc_y: 0.0,
             dc_coef: exp((-2.0 * PI * 25.0) / fs_out),
@@ -509,6 +520,8 @@ impl HumanVoice {
             lim_release: exp(-1.0 / (0.2 * fs_out)),
             max_penetration: 0.1,
             bend: 1.0,
+            ph_target: body.pharynx,
+            ph_coef: 1.0 - exp(-(64.0 / fs_out) / PHARYNX_GLIDE),
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -659,6 +672,30 @@ impl HumanVoice {
     /// Render `out.len()` output samples.
     /// The pitch has glided to the performer's (`source.f0 × bend`), within 5 cents: a long glide
     /// (the plugin's goes to 600 ms) is still on its way long after the target was set.
+    /// Glide the pharynx to this factor of the template (`HumanBody::pharynx`: a throat turned
+    /// while the voice sounds), over about [`PHARYNX_GLIDE`] on the control clock, so it doesn't
+    /// click and doesn't depend on the host's blocks. The voice keeps its network: a pharynx
+    /// shorter than its nodes allow is stretched (`HumanAirway::commit`), so it stays stable, and
+    /// [`HumanVoice::pharynx_nodes`] tells whether a voice built for it would differ.
+    pub fn set_pharynx(&mut self, pharynx: f64) {
+        self.ph_target = pharynx;
+    }
+
+    /// The pharynx factor the voice is gliding to.
+    pub fn pharynx_target(&self) -> f64 {
+        self.ph_target
+    }
+
+    /// Whether the pharynx has reached its target.
+    pub fn pharynx_settled(&self) -> bool {
+        self.airway.body.pharynx == self.ph_target
+    }
+
+    /// The pharynx's node count a voice built for this body would have at this voice's rate.
+    pub fn pharynx_nodes(&self, body: HumanBody) -> usize {
+        HumanAirway::pharynx_nodes(self.fs, body)
+    }
+
     pub fn pitch_settled(&self) -> bool {
         let target = self.source.f0 * self.bend;
         !(target > 0.0 && self.f0 > 0.0) || crate::math::ln(self.f0 / target).abs() < 5.0 / 1200.0 * core::f64::consts::LN_2
@@ -847,6 +884,12 @@ impl HumanVoice {
         self.airway.ae_rim = self.ae_rim_now;
         self.tune_folds(dt);
         // contact constraint on the frame computed anyway; re-apply only if a correction was made
+        let ph = self.airway.body.pharynx;
+        if ph != self.ph_target {
+            let next = ph + (self.ph_target - ph) * self.ph_coef;
+            // the last thousandth (under 0.1 mm of pharynx) in one step, so the glide ends
+            self.airway.set_pharynx(if (self.ph_target - next).abs() < 1e-3 { self.ph_target } else { next });
+        }
         let x = self.styled(self.artic.x);
         self.airway.apply(&x, dt);
         if self.enforce_contacts() {

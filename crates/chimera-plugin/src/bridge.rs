@@ -387,7 +387,9 @@ impl Bridge {
                 shared.edit(|p| p.cursor = Some(index));
             }
             Command::Body { body } => {
-                let body = body.clamped();
+                // the throat is the host parameter's, whatever the page sent
+                let throat = self.host.values().into_iter().find(|(id, _)| id == "throat").map_or(self.params.throat.value(), |(_, v)| v);
+                let body = BodyMix { throat: (throat as f64 * 1e4).round() / 1e4, ..body }.clamped();
                 {
                     let mut s = settings();
                     s.body = body;

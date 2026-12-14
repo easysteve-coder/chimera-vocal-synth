@@ -98,7 +98,8 @@ fn they_sing_steady_and_periodic_on_every_body_and_at_a_low_sample_rate() {
                 assert!(out.iter().all(|x| x.is_finite()), "{name} {py} at {fs}: NaN");
                 let (a, b) = (BEAT_AT + 0.15, BEAT_AT + 0.5);
                 let rms = (out[(a * fs) as usize..(b * fs) as usize].iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / ((b - a) * fs)).sqrt();
-                assert!(rms > 0.02, "{name} {py} at {fs}: silent vowel (RMS {rms:.4})");
+                // 0.02 before the voice was turned down 8.8 dB for the limiter's headroom (velocity)
+                assert!(rms > 0.0073, "{name} {py} at {fs}: silent vowel (RMS {rms:.4})");
                 let p = periodicity(&out, fs, a, b);
                 assert!(p > 0.8, "{name} {py} at {fs}: periodicity {p:.2}");
             }

@@ -126,9 +126,8 @@ impl HumanAirway {
         let mut net = AirwayNetwork::new(fs);
         let dx_min = (C_SOUND / fs) / 0.93;
         // node counts from the shortest expected lengths (larynx raised, lips retracted)
-        let ph_min_len = 8.7 * k * (0.55 + 0.45 * body.pharynx) - 1.6 * k;
         let or_min_len = 8.3 * k - 1.0 * k;
-        let n_ph = (8.0f64).max((ph_min_len / dx_min).floor()) as usize;
+        let n_ph = Self::pharynx_nodes(fs, body);
         let n_or = (8.0f64).max((or_min_len / dx_min).floor()) as usize;
 
         let tr_len = 12.0 * k;
@@ -235,6 +234,23 @@ impl HumanAirway {
             scratch_frame: HumanFrame::with_capacity(),
             probe_frame: HumanFrame::with_capacity(),
         }
+    }
+
+    /// The pharynx's node count for this body at internal rate `fs`: as many sections as its
+    /// shortest expected length (larynx raised) holds at Courant number 0.93.
+    pub fn pharynx_nodes(fs: f64, body: HumanBody) -> usize {
+        let k = body.scale;
+        let dx_min = (C_SOUND / fs) / 0.93;
+        let ph_min_len = 8.7 * k * (0.55 + 0.45 * body.pharynx) - 1.6 * k;
+        (8.0f64).max((ph_min_len / dx_min).floor()) as usize
+    }
+
+    /// Stretch the pharynx to this factor of the template (`HumanBody::pharynx`) without a new
+    /// network: the tube keeps its nodes and the next `apply` glides its length there. Past what
+    /// the nodes allow it is stretched as any too-short tube is (see `commit`). Allocates nothing.
+    pub fn set_pharynx(&mut self, pharynx: f64) {
+        self.body.pharynx = pharynx;
+        self.tract.set_pharynx(pharynx);
     }
 
     /// Internal branch index helpers

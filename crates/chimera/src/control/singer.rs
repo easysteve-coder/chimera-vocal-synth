@@ -1,7 +1,9 @@
 //! Live singing from notes: the lyrics are syllables with a cursor, and each note sings the next
 //! syllable at its pitch. A key pressed while the previous one is down sings legato; a "-" in the
 //! lyrics holds the vowel onto a new pitch (melisma); releasing the sounding key while another is
-//! down glides back to it; velocity sets the breath; the release sings the coda.
+//! down glides back to it; the release sings the coda. A note's loudness is its lung pressure,
+//! which the caller sets ([`note_pressure`] for its velocity): the singer's gestures only shape
+//! the breath over the syllable.
 //!
 //! Real time: once built, nothing here allocates or frees, so a plugin can call it from its audio
 //! thread. Only [`syllables_from`] and building a [`Singer`] allocate; do those elsewhere and hand
@@ -9,7 +11,7 @@
 //! `src/ui/singing.ts`, which also keeps the piano roll.
 
 use crate::anatomy::human::BodyMix;
-use crate::control::score::{ControlKey, Gesture};
+use crate::control::score::Gesture;
 use crate::engine::Engine;
 use crate::phonetics::Syllable;
 use crate::phonetics::planner::EXHALE_LABEL;
@@ -40,9 +42,20 @@ pub fn syllables_from(syllables: &[Syllable]) -> Vec<LiveSyllable> {
     syllables.iter().map(LiveSyllable::from).collect()
 }
 
-/// Breath level for a MIDI velocity (1 at the on-screen keys' default of 96).
-fn breath_for(velocity: f64) -> f64 {
-    0.62 + 0.4 * (velocity / 96.0).clamp(0.0, 1.0) + 0.12 * ((velocity - 96.0) / 31.0).max(0.0)
+/// The softest lung pressure a played note gets (cmH2O), unless the breath itself is less. Every
+/// body's folds still speak at 2.5 (male A2 to child G5, "ah" and "ee"), some 25-45 dB under
+/// their sound at 7.2.
+pub const SOFTEST_PRESSURE: f64 = 2.8;
+
+/// The lung pressure (cmH2O) of a note played at this MIDI velocity, for a performer whose breath
+/// at the on-screen keys' default velocity (96) is `breath`: pp to ff, as a singer does it. Down
+/// to 0.32 of it at velocity 0 (not under [`SOFTEST_PRESSURE`]), up to 1.5 of it at 127 (not over
+/// `max`). Over the folds' range the voice comes out some 15-20 dB louder from velocity 20 to 127,
+/// and brighter: its pulses close harder (`tests/velocity.rs` in the plugin).
+pub fn note_pressure(breath: f64, velocity: f64, max: f64) -> f64 {
+    let v = if velocity.is_finite() { velocity.clamp(0.0, 127.0) } else { 96.0 };
+    let f = if v <= 96.0 { 0.32 + 0.68 * v / 96.0 } else { 1.0 + 0.5 * (v - 96.0) / 31.0 };
+    (breath * f).max(SOFTEST_PRESSURE.min(breath)).min(max.max(breath))
 }
 
 pub struct Singer {
@@ -146,7 +159,7 @@ impl Singer {
         self.syllables[..=i].iter().rev().find(|s| !s.melisma).copied().unwrap_or_else(LiveSyllable::ah)
     }
 
-    fn start_note(&mut self, e: &mut Engine, syl: LiveSyllable, midi: u8, velocity: f64) {
+    fn start_note(&mut self, e: &mut Engine, syl: LiveSyllable, midi: u8) {
         let tag = self.take_tag();
         // earlier codas may finish, but their breath-out must not open the folds on this onset
         if self.exhales_live {
@@ -163,12 +176,6 @@ impl Singer {
         self.scratch.clear();
         let o = LiveNoteOn { body: self.body, vibrato: self.vibrato, tag, legato_from: from.map(|f| (f.syl, f.midi as f64)), consonants: self.consonants, vibrato_env: self.vibrato_env };
         let _ = plan_note_on_into(&syl, midi as f64, &o, &mut self.scratch);
-        let breath = breath_for(velocity);
-        for g in self.scratch.iter_mut() {
-            if let Some(b) = g.targets.get(ControlKey::BREATH) {
-                g.targets.set(ControlKey::BREATH, b * breath);
-            }
-        }
         e.schedule(&self.scratch, LEAD, false);
         self.sounding = Some(Sounding { midi, syl, tag });
     }
@@ -206,8 +213,8 @@ impl Singer {
         LEAD + vowel.max(0.0)
     }
 
-    /// A key went down. `velocity` in MIDI units (0–127).
-    pub fn note_on(&mut self, e: &mut Engine, midi: u8, velocity: f64) {
+    /// A key went down. Its velocity is the caller's: the lung pressure ([`note_pressure`]).
+    pub fn note_on(&mut self, e: &mut Engine, midi: u8) {
         self.keys.retain(|&k| k != midi);
         self.keys.push(midi);
         let i = self.cursor % self.syllables.len();
@@ -217,9 +224,9 @@ impl Singer {
         } else if syl.melisma {
             // a melisma with nothing held: sing its vowel again, without the onset
             let parent = LiveSyllable { onset: Default::default(), ..self.parent_of(i) };
-            self.start_note(e, parent, midi, velocity);
+            self.start_note(e, parent, midi);
         } else {
-            self.start_note(e, syl, midi, velocity);
+            self.start_note(e, syl, midi);
         }
         self.sung = Some(i);
         self.cursor = (i + 1) % self.syllables.len();

@@ -16,6 +16,8 @@ export type BodyName = "male" | "female" | "child";
 
 export type ToWorklet =
   | { type: "body"; body: BodyMix }
+  /** turn the throat (cm) in the voice that is playing, without a new voice (`Engine::set_throat`) */
+  | { type: "throat"; throat: number }
   | { type: "artic"; values: Partial<HumanArtic>; tipFree?: boolean }
   | { type: "source"; values: Partial<VoiceSource> }
   | { type: "gate"; level: number }

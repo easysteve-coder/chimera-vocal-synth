@@ -1,8 +1,8 @@
 //! The instrument as a whole: the beatbox bar of the TypeScript worklet's scheduling reproduced
 //! through `Engine`, and output independent of the host's block size with the sequencer playing,
-//! a body switch, schedules and releases at fixed absolute sample positions.
+//! a body switch, a throat turned, schedules and releases at fixed absolute sample positions.
 mod common;
-use chimera::anatomy::human::{ArticKey, ArticPatch, BodyName};
+use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix, BodyName};
 use chimera::control::score::{Gesture, Targets};
 use chimera::engine::Engine;
 use chimera::phonetics::beatbox::{BeatStep, beat_ready, parse_beat};
@@ -56,6 +56,9 @@ fn session(block: usize) -> Vec<f32> {
             e.schedule(&held, 0.01, false);
         })),
         (60000, Box::new(|e: &mut Engine| e.set_artic(&ArticPatch::default().with(ArticKey::Jaw, 1.2), None))),
+        // the throat turned live, while the held note sounds: its glide runs on the control clock
+        (62000, Box::new(|e: &mut Engine| e.set_throat(5.0))),
+        (70000, Box::new(|e: &mut Engine| e.set_throat(-2.0))),
         (75000, Box::new(|e: &mut Engine| e.release(3.0))),
         (80000, Box::new(|e: &mut Engine| e.set_gate(1.0))),
     ];
@@ -147,6 +150,48 @@ fn the_voice_holds_for_a_child_at_low_device_rates() {
     for fs in [8000.0, 16000.0, 22050.0, 32000.0] {
         let rms = held_voice_rms(fs, BodyName::Child);
         assert!(rms > 0.67 * reference && rms < 1.5 * reference, "child at {fs} Hz: RMS {rms:.3}, 48 kHz {reference:.3}");
+    }
+}
+
+fn render_for(e: &mut Engine, seconds: f64) -> Vec<f32> {
+    let mut out = vec![0.0f32; (seconds * e.sample_rate) as usize];
+    for chunk in out.chunks_mut(128) {
+        e.render(chunk);
+    }
+    out
+}
+
+/// A held "ah": its RMS and peak over the second second, from a voice built for `body`, or built
+/// for the body's own throat and turned to `live` 0.3 s in.
+fn held_throat(fs: f64, body: BodyMix, live: Option<f64>) -> (f64, f64) {
+    let mut e = Engine::new(fs);
+    e.set_body(if live.is_some() { BodyMix::new(body.female, body.child) } else { body });
+    e.set_gate(1.0);
+    render_for(&mut e, 0.3);
+    if let Some(t) = live {
+        e.set_throat(t);
+    }
+    let out = render_for(&mut e, 1.7);
+    let tail = &out[(0.7 * fs) as usize..];
+    assert!(tail.iter().all(|x| x.is_finite()), "{body:?} at {fs} Hz (live {live:?}): NaN");
+    let rms = (tail.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / tail.len() as f64).sqrt();
+    (rms, tail.iter().fold(0.0f32, |m, x| m.max(x.abs())) as f64)
+}
+
+#[test]
+fn the_voice_holds_at_the_throats_extremes_at_any_rate() {
+    // Measured (2026-12): every body, rate and extreme stays within 0.59-1.33x the RMS of its own
+    // throat-0 voice, peaks under 0.35, never NaN; built or turned live.
+    for (f, c) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+        for fs in [8000.0, 16000.0, 22050.0, 32000.0, 48000.0] {
+            let (reference, _) = held_throat(fs, BodyMix::new(f, c), None);
+            for t in [BodyMix::THROAT_RANGE.0, BodyMix::THROAT_RANGE.1] {
+                for live in [None, Some(t)] {
+                    let (rms, peak) = held_throat(fs, BodyMix::with_throat(f, c, t), live);
+                    assert!(rms > 0.45 * reference && rms < 1.8 * reference && peak < 0.6, "female {f} child {c}, throat {t} at {fs} Hz (live {}): RMS {rms:.3} of {reference:.3}, peak {peak:.2}", live.is_some());
+                }
+            }
+        }
     }
 }
 

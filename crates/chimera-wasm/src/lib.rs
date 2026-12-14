@@ -287,6 +287,36 @@ pub unsafe extern "C" fn engine_set_body(h: *mut Handle, female: f64, child: f64
     h.engine.telemetry(&mut h.tele); // resize the telemetry buffers for the new voice
 }
 
+/// Turn the throat (cm, clamped into `BodyMix::THROAT_RANGE`) in the voice that is playing: no
+/// new voice, no allocation (`Engine::set_throat`). A caller rebuilds with `engine_set_body` once
+/// the dial has rested, if `engine_wants_rebuild` says so and `engine_resting` allows it.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_throat(h: *mut Handle, throat: f64) {
+    handle!(h).engine.set_throat(throat);
+}
+
+/// 1 if a voice built for the current body (throat included) would have other sections
+/// (`Engine::wants_rebuild`), else 0.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_wants_rebuild(h: *mut Handle) -> u32 {
+    handle!(h).engine.wants_rebuild() as u32
+}
+
+/// 1 if nothing sounds or is on its way (`Engine::resting`), else 0.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_resting(h: *mut Handle) -> u32 {
+    handle!(h).engine.resting() as u32
+}
+
 /// # Safety
 /// `h` must be a live handle.
 #[unsafe(no_mangle)]

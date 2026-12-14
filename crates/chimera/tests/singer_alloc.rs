@@ -44,12 +44,12 @@ fn perform(s: &mut Singer, e: &mut Engine, buf: &mut [f32]) {
     for round in 0..4u8 {
         for k in 0..12u8 {
             let m = 48 + (k * 5 + round) % 24;
-            s.note_on(e, m, 40.0 + k as f64 * 7.0);
+            s.note_on(e, m);
             e.render(buf);
             match k % 4 {
                 // legato into the next note, then release the older one: a glide
                 0 => {
-                    s.note_on(e, m + 3, 96.0);
+                    s.note_on(e, m + 3);
                     e.render(buf);
                     s.note_off(e, m);
                     e.render(buf);
@@ -57,7 +57,7 @@ fn perform(s: &mut Singer, e: &mut Engine, buf: &mut [f32]) {
                 }
                 // the older key comes back when the newer one lifts
                 1 => {
-                    s.note_on(e, m + 7, 110.0);
+                    s.note_on(e, m + 7);
                     e.render(buf);
                     s.note_off(e, m + 7);
                     e.render(buf);
@@ -106,9 +106,9 @@ fn the_longest_syllable_does_not_allocate() {
     let mut buf = vec![0.0f32; 512];
     e.render(&mut buf);
     let before = counts();
-    s.note_on(&mut e, 57, 96.0);
+    s.note_on(&mut e, 57);
     e.render(&mut buf);
-    s.note_on(&mut e, 59, 96.0); // legato: the previous glide and coda, this onset, this vowel
+    s.note_on(&mut e, 59); // legato: the previous glide and coda, this onset, this vowel
     e.render(&mut buf);
     s.note_off(&mut e, 57);
     s.note_off(&mut e, 59);
@@ -132,7 +132,7 @@ fn notes_sound() {
     let mut s = Singer::new();
     let _ = s.set_syllables(syllables_from(&lyrics_to_syllables("hello there", &EnglishG2P::new())));
     let mut buf = vec![0.0f32; 22050];
-    s.note_on(&mut e, 57, 96.0);
+    s.note_on(&mut e, 57);
     e.render(&mut buf);
     let peak = buf.iter().fold(0.0f32, |p, x| p.max(x.abs()));
     assert!(peak > 0.01, "silent: peak {peak}");

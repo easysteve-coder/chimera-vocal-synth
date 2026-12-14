@@ -14,7 +14,7 @@
 //! Real time: `compute` writes into a caller's [`HumanFrame`] and keeps every temporary in the
 //! tract's own buffers, so a voice computing a frame per control step allocates nothing once warm.
 
-use super::geom::{Polyline, Vec2, add, arc, bezier2, bezier3, catmull_rom, dist, lerp_v, norm, polar, ray_crossings, ray_polyline, rotate_about, scale, sub, tangent_angle, v};
+use super::geom::{Polyline, Vec2, add, arc, bezier2, bezier3, catmull_rom, catmull_rom_into, dist, lerp_v, norm, polar, ray_crossings, ray_polyline, rotate_about, scale, sub, tangent_angle, v};
 use crate::math::{PI, atan2, clamp, cos, hypot, js_max, js_min, lerp, pow, sin, smoothstep, sqrt};
 use serde::{Deserialize, Serialize};
 
@@ -282,6 +282,10 @@ pub struct HumanBody {
     pub open_phase: f64,
 }
 
+/// The shortest pharynx a throat setting makes, as a factor on the template's (`HumanBody::pharynx`;
+/// the child's own is 0.8): an experimental -3 cm would leave a child 1.1 cm of pharynx, factor 0.22.
+pub const PHARYNX_MIN: f64 = 0.45;
+
 pub const BODY_MALE: HumanBody = HumanBody { name: "Adult male", scale: 1.0, pharynx: 1.0, tongue_radius: 2.25, lip_width: 4.6, fold_length: 1.0, open_phase: 0.0 };
 pub const BODY_FEMALE: HumanBody = HumanBody { name: "Adult female", scale: 0.9, pharynx: 0.88, tongue_radius: 2.2, lip_width: 4.4, fold_length: 0.67, open_phase: 0.13 };
 pub const BODY_CHILD: HumanBody = HumanBody { name: "Child", scale: 0.74, pharynx: 0.8, tongue_radius: 2.15, lip_width: 4.0, fold_length: 0.35, open_phase: 0.13 };
@@ -329,6 +333,8 @@ impl BodyName {
 /// `throat` lengthens the pharynx beyond the blend's own (cm in the body, + = a lower-set larynx,
 /// as one person's may sit lower than the calibrated average): the pharynx's stretch of the
 /// template (`pharynx`) grows by it. It is a person's measure, so it leaves the weights alone.
+/// Within [`BodyMix::THROAT_REALISTIC`] it is a human's; the rest of [`BodyMix::THROAT_RANGE`] is
+/// an experiment no person has (the pharynx never shrinks below [`PHARYNX_MIN`] of the template).
 ///
 /// Deserializes from a preset name (`"female"`) or `{ "female": f, "child": c, "throat": t }`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -342,8 +348,10 @@ impl BodyMix {
     pub const MALE: BodyMix = BodyMix { female: 0.0, child: 0.0, throat: 0.0 };
     pub const FEMALE: BodyMix = BodyMix { female: 1.0, child: 0.0, throat: 0.0 };
     pub const CHILD: BodyMix = BodyMix { female: 0.0, child: 1.0, throat: 0.0 };
-    /// how far the throat may be lengthened (cm; negative shortens it)
-    pub const THROAT_RANGE: (f64, f64) = (-1.5, 3.0);
+    /// how far a person's throat may differ from the calibrated average (cm; negative shortens it)
+    pub const THROAT_REALISTIC: (f64, f64) = (-1.5, 3.0);
+    /// how far the throat may be set at all (cm): past `THROAT_REALISTIC` it is experimental
+    pub const THROAT_RANGE: (f64, f64) = (-3.0, 8.0);
 
     /// Clamped to 0..1 (non-finite values count as 0); the throat as calibrated.
     pub fn new(female: f64, child: f64) -> BodyMix {
@@ -355,6 +363,11 @@ impl BodyMix {
         let c = |x: f64| if x.is_finite() { clamp(x, 0.0, 1.0) } else { 0.0 };
         let t = if throat.is_finite() { clamp(throat, Self::THROAT_RANGE.0, Self::THROAT_RANGE.1) } else { 0.0 };
         BodyMix { female: c(female), child: c(child), throat: t }
+    }
+
+    /// Whether a throat (cm) lies outside what a person has (`THROAT_REALISTIC`).
+    pub fn throat_experimental(throat: f64) -> bool {
+        throat < Self::THROAT_REALISTIC.0 - 1e-9 || throat > Self::THROAT_REALISTIC.1 + 1e-9
     }
 
     /// This, clamped (`with_throat`).
@@ -397,7 +410,10 @@ impl BodyMix {
     pub fn body(self) -> HumanBody {
         let mut b = self.blended();
         // the template's pharynx spans 7 cm (glottis to y 7) before the body's scale and stretch
-        b.pharynx += BodyMix::with_throat(0.0, 0.0, self.throat).throat / (7.0 * b.scale);
+        let t = BodyMix::with_throat(0.0, 0.0, self.throat).throat;
+        if t != 0.0 {
+            b.pharynx = js_max(PHARYNX_MIN, b.pharynx + t / (7.0 * b.scale));
+        }
         b
     }
 
@@ -697,23 +713,38 @@ impl HumanVocalTract {
             contact_body_n: v(0.0, -1.0),
             area_law: AreaLaw { pharynx: (2.0, 1.4), oral: (2.6, 1.4), front: (2.0, 1.4), ahead: (1.6, 1.4) },
         };
+        t.place_pharynx();
         let p = |x: f64, y: f64| t.p(x, y);
-        // posterior pharyngeal wall, bottom → top (curving forward into nasopharynx roof)
-        let phar_wall = catmull_rom(&[p(-1.0, -1.5), p(-1.1, 1.5), p(-1.2, 3.6), p(-1.3, 5.6), p(-1.38, 7.5), p(-1.33, 8.9), p(-1.05, 10.1), p(-0.45, 10.9), p(0.4, 11.3)], 4);
         let pns = p(1.0, 9.75);
         let palate = catmull_rom(&[p(1.0, 9.6), p(1.8, 9.92), p(2.7, 10.18), p(3.6, 10.3), p(4.4, 10.25), p(5.1, 10.05), p(5.7, 9.72), p(6.15, 9.36), p(6.5, 9.05), p(6.78, 8.7), p(6.98, 8.3), p(7.12, 7.95)], 3);
         let condyle = p(-2.5, 10.5);
-        let polar_c = p(2.6, 6.95);
-        let polar_c2 = p(5.0, 6.85);
         let nasal_cavity = catmull_rom(&[pns, p(2.5, 10.8), p(5.0, 11.2), p(7.3, 10.6), p(8.0, 10.1)], 4);
-        t.phar_wall = phar_wall;
         t.pns = pns;
         t.palate = palate;
         t.condyle = condyle;
-        t.polar_c = polar_c;
-        t.polar_c2 = polar_c2;
         t.nasal_cavity = nasal_cavity;
         t
+    }
+
+    /// The landmarks below the template's y 7, which the pharynx factor stretches: the posterior
+    /// pharyngeal wall and the tongue's two centres (allocates nothing once built).
+    fn place_pharynx(&mut self) {
+        let p = |x: f64, y: f64| self.p(x, y);
+        // posterior pharyngeal wall, bottom → top (curving forward into nasopharynx roof)
+        let wall = [p(-1.0, -1.5), p(-1.1, 1.5), p(-1.2, 3.6), p(-1.3, 5.6), p(-1.38, 7.5), p(-1.33, 8.9), p(-1.05, 10.1), p(-0.45, 10.9), p(0.4, 11.3)];
+        let (c, c2) = (p(2.6, 6.95), p(5.0, 6.85));
+        catmull_rom_into(&wall, 4, &mut self.phar_wall);
+        self.polar_c = c;
+        self.polar_c2 = c2;
+    }
+
+    /// Stretch the pharynx to this factor of the template (`HumanBody::pharynx`) in place: a throat
+    /// lengthened or shortened while the voice sounds. Allocates nothing.
+    pub fn set_pharynx(&mut self, pharynx: f64) {
+        if pharynx != self.body.pharynx {
+            self.body.pharynx = pharynx;
+            self.place_pharynx();
+        }
     }
 
     /// Template point → body coordinates. The oral region (x > 0.5) is compressed by 0.86 so the

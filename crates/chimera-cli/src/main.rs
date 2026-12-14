@@ -65,7 +65,8 @@ impl Ctx {
 
 /// The body for a name (`male`, `female`, `child`).
 ///
-/// `CHIMERA_THROAT=<cm>` lengthens its pharynx as the app's Throat control does (`BodyMix::throat`).
+/// `CHIMERA_THROAT=<cm>` lengthens its pharynx as the app's Throat dial does (`BodyMix::throat`:
+/// -3..8 cm, clamped; past `BodyMix::THROAT_REALISTIC`, -1.5..3, it is experimental).
 pub fn body(name: &str) -> Result<HumanBody, String> {
     Ok(body_mix(name)?.body())
 }

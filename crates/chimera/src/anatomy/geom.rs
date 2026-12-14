@@ -190,10 +190,18 @@ pub fn arc(c: Vec2, r: f64, a0: f64, a1: f64, count: usize, out: &mut Vec<Vec2>)
 
 /// Catmull–Rom spline through points (uniform), `per` samples per segment.
 pub fn catmull_rom(pts: &[Vec2], per: usize) -> Vec<Vec2> {
+    let mut out = Vec::with_capacity((pts.len().max(1) - 1) * per + 1);
+    catmull_rom_into(pts, per, &mut out);
+    out
+}
+
+/// [`catmull_rom`] into `out` (cleared first; no allocation once it has held this spline).
+pub fn catmull_rom_into(pts: &[Vec2], per: usize, out: &mut Vec<Vec2>) {
+    out.clear();
     if pts.len() < 3 {
-        return pts.to_vec();
+        out.extend_from_slice(pts);
+        return;
     }
-    let mut out = Vec::with_capacity((pts.len() - 1) * per + 1);
     for i in 0..pts.len() - 1 {
         let p0 = pts[i.saturating_sub(1)];
         let p1 = pts[i];
@@ -210,7 +218,6 @@ pub fn catmull_rom(pts: &[Vec2], per: usize) -> Vec<Vec2> {
         }
     }
     out.push(pts[pts.len() - 1]);
-    out
 }
 
 /// Upper (or lower) tangent point from external point p to circle (c, r): its angle on the circle.

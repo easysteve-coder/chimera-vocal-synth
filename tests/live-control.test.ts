@@ -54,6 +54,24 @@ describe("worklet ordering", () => {
     block();
     expect(body()).toEqual({ ...MALE, throat: 1.2 });
     expect(posted.filter((m) => m.type === "ready").at(-1)?.body).toEqual({ ...MALE, throat: 1.2 });
+    // the throat dial turns the playing voice: no new voice while it sounds, one (with more
+    // sections) only once the dial has rested and the voice is quiet
+    const readies = () => posted.filter((m) => m.type === "ready").length;
+    const nPh = x.engine_n_ph(h), before = readies();
+    send({ type: "gate", level: 1 });
+    for (let i = 0; i < 40; i++) block();
+    send({ type: "throat", throat: 6 });
+    for (let i = 0; i < 200; i++) block(); // 0.53 s, breathing
+    expect(body()).toEqual({ ...MALE, throat: 6 });
+    expect(readies()).toBe(before);
+    expect(x.engine_n_ph(h)).toBe(nPh);
+    expect(x.engine_wants_rebuild(h)).toBe(1);
+    send({ type: "gate", level: 0 });
+    for (let i = 0; i < 1500 && readies() === before; i++) block();
+    expect(readies()).toBe(before + 1);
+    expect(x.engine_n_ph(h)).toBeGreaterThan(nPh);
+    expect(x.engine_wants_rebuild(h)).toBe(0);
+    expect(posted.filter((m) => m.type === "ready").at(-1)?.body).toEqual({ ...MALE, throat: 6 });
 
     // three full-size schedules, then a stop: the stop comes after all three
     const big = Array.from({ length: 4000 }, (_, i) => ({ ...breath, t0: 1 + i * 1e-3, t1: 1.5 + i * 1e-3, label: `g${i}` }));

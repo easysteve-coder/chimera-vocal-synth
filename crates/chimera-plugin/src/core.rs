@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, 
 
 use chimera::anatomy::human::{ArticKey, ArticPatch, BodyMix};
 use chimera::control::score::{Gesture, Label};
-use chimera::control::singer::{Singer, syllables_from};
+use chimera::control::singer::{Singer, note_pressure, syllables_from};
 use chimera::engine::{Engine, SUB_BLOCK};
 use chimera::math::{exp, midi_to_hz, pow};
 use chimera::phonetics::Syllable;
@@ -28,6 +28,8 @@ use crate::speech::{SpeechSettings, SpokenLine, plan_lines};
 
 /// The lowest sample rate the engine is stable at (Hz): the airway gives NaN at 22.05 kHz.
 pub const MIN_SAMPLE_RATE: f64 = 32000.0;
+/// [`Settings::version`] of a project saved now
+pub const SETTINGS_VERSION: u32 = 2;
 pub const DEFAULT_LYRICS: &str = "Hello there, I am a voice made of air.";
 /// Notes from the on-screen keys waiting for the audio thread.
 const MAX_UI_NOTES: usize = 256;
@@ -35,7 +37,7 @@ const MAX_UI_NOTES: usize = 256;
 const BEND_RANGE: f64 = 2.0;
 /// A note channel's pitch bend range in MPE, each way (semitones): the MPE default.
 const MPE_BEND_RANGE: f64 = 48.0;
-/// Full pressure raises the breath by this fraction of the Breath parameter.
+/// Full pressure raises the breath by this fraction of the velocity's breath.
 const PRESSURE_DEPTH: f64 = 0.75;
 /// How far a full slide moves the brightness from where the note started.
 const SLIDE_DEPTH: f64 = 1.0;
@@ -51,6 +53,9 @@ const EXPR_GLIDE: f64 = 0.012;
 const EXPR_STEP: usize = 64;
 /// Telemetry snapshots a second, while someone is watching (as the browser's ~60 Hz).
 const TELEMETRY_RATE: f64 = 60.0;
+/// A throat turned past what the playing voice's sections fit is rebuilt (off the audio thread)
+/// once the parameter has rested this long (s); the new voice goes in when the old one is quiet.
+pub const THROAT_REST: f64 = 0.3;
 /// A poll keeps telemetry flowing for this long (s).
 const WATCH_TIME: f64 = 0.25;
 /// Output samples kept for the editor's spectrum: more than a poll's worth at any sample rate.
@@ -200,6 +205,8 @@ struct Hum {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    /// 2: the throat is the `throat` host parameter (`body.throat` is what it was when the body
+    /// last changed; a version-1 project's is moved into the parameter on load: `filter_state`)
     pub version: u32,
     pub lyrics: String,
     /// the language Latin-script lyrics and spoken words are read in (other scripts by their own)
@@ -220,7 +227,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { version: 1, lyrics: DEFAULT_LYRICS.to_string(), lang: Lang::En, body: BodyMix::MALE, mode: Mode::Sing, artic: ArticPatch::default(), tip_free: true, voiced: true, f0: 110.0, start_syllable: 0, speech: SpeechSettings::default(), beat: BeatSettings::default() }
+        Settings { version: SETTINGS_VERSION, lyrics: DEFAULT_LYRICS.to_string(), lang: Lang::En, body: BodyMix::MALE, mode: Mode::Sing, artic: ArticPatch::default(), tip_free: true, voiced: true, f0: 110.0, start_syllable: 0, speech: SpeechSettings::default(), beat: BeatSettings::default() }
     }
 }
 
@@ -259,6 +266,8 @@ pub struct VoiceParams {
     pub env_rise: f32,
     /// whisper, falsetto, belt, scream, chaos, growl
     pub env_styles: [bool; 6],
+    /// the throat's length beyond the body's own (cm, `BodyMix::throat`), turned in the playing voice
+    pub throat: f32,
 }
 
 /// A time dial's value (s) as the f64 it stands for: to a tenth of a millisecond, so a default that
@@ -333,6 +342,9 @@ pub struct Pending {
     beat_steps: Option<Vec<Option<BeatStep>>>,
     hits: Vec<BeatStep>,
     voice: Option<(Box<HumanVoice>, BodyMix)>,
+    /// `voice` is a rebuild for a throat turned, not a new body: it waits for the voice to fall
+    /// quiet (asleep), and no note is stopped for it
+    voice_when_quiet: bool,
     syllables: Option<Vec<LiveSyllable>>,
     speech: Option<NewSpeech>,
     pad: Option<(Vec<Gesture>, u32)>,
@@ -521,9 +533,26 @@ impl Shared {
             return;
         }
         let freed = (p.retired_voice.take(), p.voice.replace((voice, body)));
+        p.voice_when_quiet = false;
         self.dirty.store(true, Ordering::Release);
         drop(p);
         drop(freed); // outside the lock: the audio thread must not find it busy for this long
+    }
+
+    /// Send a voice rebuilt for a throat turned live ([`Core::wants_voice`]), built off the audio
+    /// thread. The audio thread swaps it in once its voice is quiet. Dropped if it isn't for the
+    /// current sample rate, or a new body's voice is waiting (built for the current throat).
+    pub fn send_throat_voice(&self, voice: Box<HumanVoice>, body: BodyMix) {
+        let mut p = self.lock();
+        if voice.fs_out != p.sample_rate || (p.voice.is_some() && !p.voice_when_quiet) {
+            drop(p);
+            return;
+        }
+        let freed = (p.retired_voice.take(), p.voice.replace((voice, body)));
+        p.voice_when_quiet = true;
+        self.dirty.store(true, Ordering::Release);
+        drop(p);
+        drop(freed);
     }
 
     /// New lyrics: for the audio thread, and for the editor to show.
@@ -708,6 +737,8 @@ pub struct Core {
     expr_channel: u8,
     /// each key's poly pressure
     key_pressure: [f32; 128],
+    /// each key's velocity when it was last pressed (MIDI units)
+    key_velocity: [f64; 128],
     /// the pressure and brightness the engine has now. They glide to `expression()`: a step every
     /// `EXPR_STEP` samples (`expr_left` to the next), each `expr_coef` of the way left
     expr_now: (f64, f64),
@@ -753,6 +784,9 @@ pub struct Core {
     /// samples until the next telemetry snapshot
     tele_due: i64,
     tele_every: i64,
+    /// when the throat last moved (on `clock`), and whether a voice for it has been asked for
+    throat_moved: u64,
+    voice_asked: bool,
 }
 
 impl Core {
@@ -771,12 +805,14 @@ impl Core {
         frame.fresh = false;
         drop(frame);
 
-        engine.set_body(settings.body);
+        // the throat is a host parameter: the voice is built for its value
+        let body = BodyMix { throat: exact(params.throat), ..settings.body }.clamped();
+        engine.set_body(body);
         // an instance that isn't sounding costs nothing: a host with several of them on one audio
         // thread had each simulate an idle airway at full cost
         engine.set_sleep(true);
         let mut singer = Singer::new();
-        singer.body = settings.body;
+        singer.body = body;
         let _ = singer.set_syllables(syllables_from(&prepared.syllables));
         singer.set_cursor(settings.start_syllable);
         let mut core = Core {
@@ -816,6 +852,7 @@ impl Core {
             expr_note: None,
             expr_channel: 0,
             key_pressure: [0.0; 128],
+            key_velocity: [96.0; 128],
             expr_now: (0.0, 0.0),
             expr_moving: false,
             expr_left: 0,
@@ -843,6 +880,8 @@ impl Core {
             was_track: false,
             tele_due: 0,
             tele_every: (sample_rate / TELEMETRY_RATE) as i64,
+            throat_moved: 0,
+            voice_asked: false,
         };
         core.engine.set_source(&SourcePatch { f0: Some(settings.f0), voiced: Some(settings.voiced), ..Default::default() });
         core.engine.set_artic(&settings.artic, Some(settings.tip_free));
@@ -914,11 +953,19 @@ impl Core {
         self.engine.set_bend(self.key_bend * pow(2.0, (wheel as f64 - 0.5) * 2.0 * BEND_RANGE / 12.0) * note);
     }
 
-    /// The lung pressure and brightness, with the sounding note's pressure and slide on the dials.
+    /// The lung pressure and brightness, with the sounding note's velocity, pressure and slide on
+    /// the dials. The Breath dial is the pressure at velocity 96; a sung or played note's velocity
+    /// moves it (`note_pressure`) and its aftertouch adds to that, up to `BREATH_MAX`. A release
+    /// keeps the last note's.
     fn expression(&self) -> (f64, f64) {
         let ch = self.expr_channel as usize;
         let press = self.pressure[ch].max(self.expr_note.map_or(0.0, |note| self.key_pressure[note as usize])) as f64;
-        let breath = (self.params.breath as f64 * (1.0 + PRESSURE_DEPTH * press)).min(BREATH_MAX as f64);
+        let dial = self.params.breath as f64;
+        let played = match (self.mode, self.expr_note) {
+            (Mode::Sing | Mode::Play, Some(note)) => note_pressure(dial, self.key_velocity[note as usize], BREATH_MAX as f64),
+            _ => dial,
+        };
+        let breath = (played * (1.0 + PRESSURE_DEPTH * press)).min(BREATH_MAX as f64);
         let slide = if self.params.mpe { (self.slide[ch] - self.slide_origin[ch]) as f64 * SLIDE_DEPTH } else { 0.0 };
         (breath, (self.params.bright as f64 + slide).clamp(0.0, 1.0))
     }
@@ -1003,13 +1050,14 @@ impl Core {
 
     fn press(&mut self, midi: u8, velocity: f64) {
         self.presses = self.presses.wrapping_add(1);
+        self.key_velocity[midi as usize] = velocity;
         match self.mode {
             Mode::Sing => self.start_envelope(self.singer.sounding_note().is_some()),
             Mode::Play => self.start_envelope(!self.play_keys.is_empty()),
             Mode::Speak | Mode::Beatbox => {}
         }
         match self.mode {
-            Mode::Sing => self.singer.note_on(&mut self.engine, midi, velocity),
+            Mode::Sing => self.singer.note_on(&mut self.engine, midi),
             Mode::Play => {
                 self.play_keys.retain(|&k| k != midi);
                 self.play_keys.push(midi);
@@ -1223,12 +1271,19 @@ impl Core {
         }
         let Ok(mut p) = shared.pending.try_lock() else { return };
         shared.dirty.store(false, Ordering::Release);
-        if let Some((mut voice, body)) = p.voice.take() {
+        if p.voice_when_quiet && p.voice.is_some() && !self.engine.asleep() {
+            // a throat's rebuild waits for silence: look again next block
+            shared.dirty.store(true, Ordering::Release);
+        } else if let Some((mut voice, body)) = p.voice.take() {
             // the new voice has no score: a sung note would hang, and its coda has nowhere to go
-            self.stop_notes();
+            if !p.voice_when_quiet {
+                self.stop_notes();
+            }
+            p.voice_when_quiet = false;
             self.engine.install_voice(&mut voice, body);
             self.singer.body = body;
             p.retired_voice = Some(voice);
+            self.voice_asked = false;
         }
         if let Some(syllables) = p.syllables.take() {
             p.retired_syllables = Some(self.singer.set_syllables(syllables));
@@ -1406,6 +1461,13 @@ impl Core {
     pub fn begin_block(&mut self, params: &VoiceParams, transport: Transport, shared: &Shared) {
         self.host_playing = transport.playing;
         self.intake(shared);
+        // the throat turns the playing voice's pharynx, also while a note sounds (no new voice)
+        let throat = BodyMix::with_throat(0.0, 0.0, exact(params.throat)).throat;
+        if throat != self.engine.info().body.throat {
+            self.engine.set_throat(throat);
+            self.throat_moved = self.clock;
+            self.voice_asked = false;
+        }
         if *params != self.params {
             let to_live = params.live && !self.params.live;
             self.params = *params;
@@ -1821,6 +1883,18 @@ impl Core {
     }
 
     /// End of a block of `samples`: tell the editor where things are.
+    /// The body to build a new voice for (off the audio thread, then
+    /// [`Shared::send_throat_voice`]), once: the throat has rested [`THROAT_REST`] and the playing
+    /// voice's sections no longer fit it (`Engine::wants_rebuild`). Allocates nothing.
+    pub fn wants_voice(&mut self) -> Option<BodyMix> {
+        let rest = (THROAT_REST * self.engine.sample_rate) as u64;
+        if self.voice_asked || self.clock < self.throat_moved + rest || !self.engine.wants_rebuild() {
+            return None;
+        }
+        self.voice_asked = true;
+        Some(self.engine.info().body)
+    }
+
     pub fn end_block(&mut self, samples: usize, shared: &Shared) {
         shared.cursor.store(self.singer.cursor() as i32, Ordering::Relaxed);
         shared.sung.store(self.singer.sung().map_or(-1, |i| i as i32), Ordering::Relaxed);

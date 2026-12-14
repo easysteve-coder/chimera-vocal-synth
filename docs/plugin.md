@@ -211,17 +211,31 @@ the old syllable.
 
 ## MIDI
 
-Supported: notes, velocity (breath), pitch bend, channel and poly pressure, CC 74 (slide), and
-all-notes-off / all-sound-off. Other controllers are ignored. Expression follows the note sounding;
-after it ends, its channel's expression still moves the release.
+Supported: notes, velocity (lung pressure), pitch bend, channel and poly pressure, CC 74 (slide),
+and all-notes-off / all-sound-off. Other controllers are ignored. Expression follows the note
+sounding; after it ends, its channel's expression still moves the release.
 
-- **Pressure** raises the breath, up to 75% above the Breath dial at full pressure, never past the
+- **Velocity** is the note's lung pressure, in Sing and Play, as a singer plays pp to ff: louder
+  and brighter (the folds close harder), from the model, not a gain. The Breath dial is the
+  pressure at velocity 96 (the on-screen keys'); velocity 0 takes 0.32 of it and 127 takes 1.5 of
+  it, linear in between on each side of 96 (`note_pressure` in `control/singer.rs`), never under
+  2.8 cmH2O (the folds still speak there; unless the dial is lower) or past the dial's top. At the
+  default 7.2 cmH2O a held "ah" on A3 sings at -28.9 dBFS at velocity 20, -17.4 at 96 and -12.0 at
+  127, 3.6 dB brighter above 2 kHz (`tests/velocity.rs`). Speak and Beatbox ignore it here (Beatbox
+  takes it as the accent).
+- **Pressure** raises the breath, up to 75% above the velocity's at full pressure, never past the
   dial's top. Poly pressure counts only on the sounding key.
 - **MPE** (host parameter, default on), lower zone only. Channel 1 is the master channel: its bend
   is the wheel, ±2 semitones. Channels 2–16 are note channels: a note follows its own channel's
   bend at ±48 semitones, and its slide moves the brightness up or down from the dial, counted from
   where the finger landed. With MPE off, a bend on any channel is the ±2 wheel and slide does
   nothing. Ableton Live sends MPE only with "Enable MPE Mode" on in the device's context menu.
+
+The voice keeps its limiter (a 0.75 peak envelope, then a soft clip) as protection only: the
+voice's level leaves it room for a played ff. It used to sit in it from 6 cmH2O on, so velocity,
+pressure and the Breath dial above that all came out at one level (velocity 20 to 127 spanned
+2.4 dB). The voice is about 7 dB quieter at velocity 96 for it (-10.1 to -17.4 dBFS for that
+"ah"), more at softer velocities by design, in the website too; turn Gain up to match.
 
 Pressure and brightness (the Breath and Bright dials included) glide to a new value with a 12 ms
 time constant, so a controller's steps aren't heard. Bend glides with the Glide dial.
@@ -260,7 +274,7 @@ not start the envelope again. Delay and rise at 0 (the default) leave the dials 
 
 Host parameters (automatable): output gain, vibrato depth and rate, breath, pressed, bright,
 breathy, rough, fry, glide, ring, restart lyrics, MPE, legato, the vibrato's and the styles' delay
-and rise, and the six envelope switches. IDs are permanent once released.
+and rise, the six envelope switches, and the throat. IDs are permanent once released.
 
 Everything else is one `#[persist]` JSON field, `Settings`: lyrics, body, mode, posture (the
 articulators changed from neutral, and `tip_free`), voiced, the Play-mode pitch, the start syllable,
@@ -269,6 +283,15 @@ and a version number. nih-plug restores it before `initialize`, which rebuilds `
 saved.
 
 Body isn't a host parameter: changing it rebuilds the airway and ends the sung notes.
+
+**Throat** (`throat`, −3 to +8 cm, default 0) is: the pharynx longer or shorter than the body's
+own, turned in the playing voice on the audio thread (`Engine::set_throat`, a 30 ms glide), so it
+can move while a note sounds and be automated. Between −1.5 and +3 cm (`BodyMix::THROAT_REALISTIC`)
+it is a person's; beyond, the value reads "(experimental)" and the dial's scale is red there. When
+the throat has rested 300 ms (`THROAT_REST`) and the playing voice's sections no longer fit it
+(`Engine::wants_rebuild`), nih-plug's background thread builds a voice for it, and the audio thread
+swaps it in once the voice is asleep (quiet), without ending a note. A project from before the
+parameter (`Settings` version 1) keeps the throat its settings held (`filter_state`).
 
 ## The bridge
 

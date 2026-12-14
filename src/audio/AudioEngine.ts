@@ -457,6 +457,11 @@ export class AudioEngine {
     this.send({ type: "body", body });
   }
 
+  /** Turn the throat (cm) in the playing voice: no new voice (a rebuild follows by itself if needed). */
+  setThroat(throat: number): void {
+    this.send({ type: "throat", throat });
+  }
+
   gate(level: number): void {
     this.send({ type: "gate", level });
   }

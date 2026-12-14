@@ -42,7 +42,7 @@ const engineStub = new Proxy(
   { get: (t, k) => (k in t ? t[k as string] : () => {}), set: (t, k, v) => ((t[k as string] = v), true) },
 );
 mock.module("../src/audio/AudioEngine.ts", () => ({ engine: engineStub }));
-const { useSing, singNoteOn, singNoteOff, playTune, stopSinging, tickSinging } = await import("../src/ui/singing.ts");
+const { useSing, singNoteOn, singNoteOff, playTune, stopSinging, tickSinging, notePressure } = await import("../src/ui/singing.ts");
 const gesturesOf = () => voice.score();
 /** breath the score is giving now (strength-weighted activation of breath gestures) */
 const breathNow = () => {
@@ -125,7 +125,12 @@ describe("Sing mode, live keys", () => {
     expect(Math.max(...f.rms.slice(Math.floor(0.3 * FS / 128)))).toBeLessThan(peak * 0.003); // < -50 dB
   });
 
-  test("a soft key breathes less than a hard one", () => {
+  test("velocity to lung pressure, as the plugin's (crates/chimera-plugin/tests/velocity.rs)", () => {
+    const cases: [number, number, number][] = [[7.2, 96, 7.2], [7.2, 127, 10.8], [7.2, 48, 4.752], [7.2, 0, 2.8], [2, 20, 2], [20, 127, 22], [22, 64, 17.013333333333333]];
+    for (const [breath, velocity, p] of cases) expect(notePressure(breath, velocity)).toBeCloseTo(p, 9);
+  });
+
+  test("a soft key sings much softer than a hard one: velocity is the lung pressure", () => {
     const level = (velocity: number) => {
       voice = new WasmVoice(FS);
       useSing.getState().setLyrics("ah");
@@ -138,7 +143,7 @@ describe("Sing mode, live keys", () => {
     };
     const soft = level(30), hard = level(127);
     if (process.env.SING_VERBOSE) console.log(`hard vs soft key: ${(20 * Math.log10(hard.rms / soft.rms)).toFixed(1)} dB`);
-    expect(hard.rms / soft.rms).toBeGreaterThan(1.6); // > 4 dB
+    expect(hard.rms / soft.rms).toBeGreaterThan(4); // > 12 dB (it was 2.4 dB from 20 to 127)
   });
 
   test("a tune still waiting for audio or the dictionary is cancelled by a stop", async () => {

@@ -7,7 +7,8 @@
 //! - `render` advances in 128-sample sub-blocks on an absolute sample count. The sequencer ticks at
 //!   each sub-block boundary, so the output does not depend on the host's block size.
 //! - Rendering, gestures, releases, artic/source/gate changes and beat edits allocate nothing once
-//!   warm. A body or creature switch builds a new airway network (it allocates).
+//!   warm. A body or creature switch builds a new airway network (it allocates). A throat turned
+//!   (`set_throat`) changes the playing voice's pharynx in place and allocates nothing.
 
 use crate::anatomy::human::{ArticPatch, BodyMix, BodyName};
 use crate::control::beat_player::BeatPlayer;
@@ -128,9 +129,13 @@ impl Engine {
         let body = body.clamped();
         core::mem::swap(&mut self.voice, voice);
         let prev = voice;
+        // a new throat alone keeps the pitch: it is the same person
+        let same_person = (body.female, body.child) == (self.body.female, self.body.child);
         self.body = body;
         let mut src = SourcePatch::from_source(&prev.source);
-        src.f0 = Some(default_f0(body));
+        if !same_person {
+            src.f0 = Some(default_f0(body));
+        }
         self.voice.set_source(&src);
         let mut target = ArticPatch::default();
         for (k, x) in prev.artic.target.to_array().iter().enumerate() {
@@ -148,6 +153,36 @@ impl Engine {
         // the new voice glides to what the old one was set to: awake until it's there
         self.stir();
         self.info()
+    }
+
+    /// Lengthen (+) or shorten the throat (cm, clamped into `BodyMix::THROAT_RANGE`) in the voice
+    /// that is playing: its pharynx glides there (`HumanVoice::set_pharynx`) without a new network,
+    /// so a dial can turn it while a note sounds. Allocates nothing. A throat far from the one the
+    /// voice was built for is simulated on that voice's sections: see [`Engine::wants_rebuild`].
+    pub fn set_throat(&mut self, cm: f64) {
+        let body = BodyMix::with_throat(self.body.female, self.body.child, cm);
+        if body.throat == self.body.throat {
+            return;
+        }
+        self.body = body;
+        self.beat.body = body;
+        self.voice.set_pharynx(body.body().pharynx);
+        self.stir();
+    }
+
+    /// Whether a voice built for the current body (throat included) would have a different
+    /// pharynx: fewer sections (the throat is now shorter than the playing voice's sections allow,
+    /// so it is stretched), or more (it is now longer, simulated more coarsely). A host rebuilds
+    /// then ([`Engine::prepare_voice`] for [`Engine::info`]'s body), once the control has rested
+    /// and the voice is quiet, since a new voice starts from rest. Allocates nothing.
+    pub fn wants_rebuild(&self) -> bool {
+        self.creature.is_none() && self.voice.pharynx_nodes(self.body.body()) != self.voice.airway.n_ph
+    }
+
+    /// Nothing sounds or is on its way: no breath, score, beat or creature, the pitch and the
+    /// throat settled (a moment for a host to swap in a rebuilt voice unheard).
+    pub fn resting(&self) -> bool {
+        self.idle()
     }
 
     pub fn set_artic(&mut self, values: &ArticPatch, tip_free: Option<bool>) {
@@ -310,7 +345,7 @@ impl Engine {
 
     /// Nothing will sound unless something new arrives.
     fn idle(&self) -> bool {
-        self.settle == 0 && self.voice.pitch_settled() && self.creature.is_none() && self.gate_level <= 0.0 && !self.beat.playing && !self.beat.following() && self.voice.score.end <= self.voice.clock
+        self.settle == 0 && self.voice.pitch_settled() && self.voice.pharynx_settled() && self.creature.is_none() && self.gate_level <= 0.0 && !self.beat.playing && !self.beat.following() && self.voice.score.end <= self.voice.clock
     }
 
     /// Render `out.len()` samples. Sleeping is decided at sub-block boundaries on the engine's own

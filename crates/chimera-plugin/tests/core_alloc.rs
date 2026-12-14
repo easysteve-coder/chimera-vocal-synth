@@ -36,7 +36,7 @@ unsafe impl GlobalAlloc for Counting {
 static A: Counting = Counting;
 
 fn params() -> VoiceParams {
-    VoiceParams { vibrato: 35.0, vibrato_rate: 6.0, breath: 8.0, pressed: 0.5, bright: 0.25, breathy: 0.15, rough: 0.1, fry: 0.0, whisper: 0.0, falsetto: 0.0, belt: 0.0, scream: 0.0, chaos: 0.0, growl: 0.0, glide: 0.06, ring: 0.0, restart: true, mpe: true, live: false, legato: 0.0, vibrato_delay: 0.0, vibrato_rise: 0.3, env_delay: 0.0, env_rise: 0.0, env_styles: [false; 6] }
+    VoiceParams { vibrato: 35.0, vibrato_rate: 6.0, breath: 8.0, pressed: 0.5, bright: 0.25, breathy: 0.15, rough: 0.1, fry: 0.0, whisper: 0.0, falsetto: 0.0, belt: 0.0, scream: 0.0, chaos: 0.0, growl: 0.0, glide: 0.06, ring: 0.0, restart: true, mpe: true, live: false, legato: 0.0, vibrato_delay: 0.0, vibrato_rise: 0.3, env_delay: 0.0, env_rise: 0.0, env_styles: [false; 6], throat: 0.0 }
 }
 
 #[test]
@@ -120,6 +120,11 @@ fn the_audio_threads_path_does_not_allocate() {
         // a parameter moved
         let moved = VoiceParams { breathy: 0.1 * round as f32, ring: 0.1 * round as f32, mpe: round % 2 == 0, ..params() };
         measured(&mut c, &moved, t, &mut buf, &[]);
+        // the throat turned live, out to the experimental ends, and asked about a rebuild
+        for throat in [7.5, -2.8, 0.3 * round as f32] {
+            measured(&mut c, &VoiceParams { throat, ..moved }, t, &mut buf, &[]);
+            let _ = c.wants_voice();
+        }
         // Play mode and back
         shared.edit(|p| {
             p.mode = Some(Mode::Play);

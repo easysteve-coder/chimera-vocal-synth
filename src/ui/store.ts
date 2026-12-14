@@ -7,7 +7,7 @@ import { defaultF0, PRESETS, sameBody, type BodyMix } from "./body.ts";
 import { creatureById } from "../wasm/engine.ts";
 import type { ParamDef } from "../wasm/types.ts";
 import { BEAT_PRESETS, BASS_NOTE, beatReady, parseBeat, type BeatStep } from "../wasm/engine.ts";
-import { singNoteOn, singNoteOff, stopSinging } from "./singing.ts";
+import { breathShare, singNoteOn, singNoteOff, stopSinging } from "./singing.ts";
 import { stopSpeaking } from "./speech.ts";
 import { connectMidi, disconnectMidi, type MidiStatus } from "./midi.ts";
 
@@ -111,6 +111,8 @@ interface State {
   setBody: (b: BodyMix) => void;
   /** show this body without rebuilding the voice yet (a drag in progress; setBody commits it) */
   previewBody: (b: BodyMix) => void;
+  /** turn the throat (cm) in the voice that is playing: no new voice, the note goes on */
+  setThroat: (cm: number) => void;
   setSource: (v: Partial<VoiceSource>) => void;
   setArtic: (v: Partial<HumanArtic>, tipFree?: boolean) => void;
   setVolume: (v: number) => void;
@@ -139,7 +141,7 @@ export function creatureKeyHz(midi: number, p: Pick<ParamDef, "min" | "max">): n
   return Math.min(p.max, f);
 }
 
-function updateGate(s: { hold: boolean; heldNotes: number[]; mode: Mode; keyCall: string | null }) {
+function updateGate(s: { hold: boolean; heldNotes: number[]; mode: Mode; keyCall: string | null; source: VoiceSource }) {
   if (inPlugin) {
     // the keys' breath is Rust's, from whichever keys are down
     engine.pluginHold(s.hold);
@@ -147,7 +149,11 @@ function updateGate(s: { hold: boolean; heldNotes: number[]; mode: Mode; keyCall
   }
   // keys that trigger calls leave the breath to the call; sung notes breathe by themselves
   const keysBreathe = !(s.mode === "bestiary" && s.keyCall) && s.mode !== "sing";
-  engine.gate(s.hold || (keysBreathe && s.heldNotes.length > 0) ? 1 : 0);
+  const on = s.hold || (keysBreathe && s.heldNotes.length > 0);
+  // in Play the sounding key's velocity is its lung pressure, as a share of the Breath dial
+  const last = s.heldNotes[s.heldNotes.length - 1];
+  const share = s.mode === "play" && last !== undefined ? breathShare(s.source.pressure, velocityOf.get(last) ?? 96) : 1;
+  engine.gate(on ? share : 0);
 }
 
 /** Everything the voice plays from, sent to an engine that knows none of it (a new one). */
@@ -172,6 +178,8 @@ let startPromise: Promise<void> | null = null;
  */
 let pressSerial = 0;
 const pressOf = new Map<number, number>();
+/** each held key's velocity */
+const velocityOf = new Map<number, number>();
 let session = 0;
 
 /**
@@ -360,9 +368,15 @@ export const useStore = create<State>((set, get) => ({
     engine.setBody(b);
   },
   previewBody: (b) => set({ body: b }),
+  setThroat: (cm) => {
+    set((s) => ({ body: { ...s.body, throat: cm } }));
+    engine.setThroat(cm);
+  },
   setSource: (v) => {
     set((s) => ({ source: { ...s.source, ...v } }));
     engine.setSource(v);
+    // a played key's share of the breath depends on the dial (its floor and ceiling)
+    if (v.pressure !== undefined && get().mode === "play" && get().heldNotes.length) updateGate(get());
   },
   setArtic: (v, tipFree) => {
     set((s) => ({ artic: { ...s.artic, ...v }, tipFree: tipFree ?? s.tipFree }));
@@ -397,6 +411,7 @@ export const useStore = create<State>((set, get) => ({
     const s = get();
     const press = ++pressSerial;
     pressOf.set(midi, press);
+    velocityOf.set(midi, velocity);
     // a sung note or a call is a one-off message, lost if sent before the audio exists (held
     // pitches and breath are resent at startup): send it once audio is up, if still pressed
     if (!s.started && (s.mode === "sing" || (s.mode === "bestiary" && s.keyCall))) {
@@ -407,7 +422,7 @@ export const useStore = create<State>((set, get) => ({
       });
       return;
     }
-    if (s.mode === "sing") singNoteOn(midi, velocity, s.body);
+    if (s.mode === "sing") singNoteOn(midi, velocity, s.body, s.source.pressure);
     else if (s.mode === "bestiary") {
       const pp = creatureById(s.creature)?.params.find((p) => p.role === "pitch");
       const f = pp ? creatureKeyHz(midi, pp) : undefined;
@@ -423,6 +438,7 @@ export const useStore = create<State>((set, get) => ({
   },
   noteOff: (midi) => {
     pressOf.delete(midi);
+    velocityOf.delete(midi);
     const held = get().heldNotes.filter((n) => n !== midi);
     set({ heldNotes: held });
     if (inPlugin) {

@@ -56,7 +56,7 @@ async function until(name: string, fn: () => Promise<unknown> | unknown, ms = 10
 }
 
 const state = () => page.evaluate(() => fetch("/state").then((r) => r.json()));
-const tele = () => page.evaluate(() => (window as never as { __chimeraEngine: { latest: { t: { clock: number; voicing: number; gate: number; f0: number }; body: { female: number } } | null } }).__chimeraEngine.latest && { ...(window as never as { __chimeraEngine: { latest: { t: { clock: number; voicing: number; gate: number; f0: number } } } }).__chimeraEngine.latest.t, body: (window as never as { __chimeraEngine: { latest: { body: { female: number; child: number } } } }).__chimeraEngine.latest.body });
+const tele = () => page.evaluate(() => (window as never as { __chimeraEngine: { latest: { t: { clock: number; voicing: number; gate: number; f0: number }; body: { female: number; throat: number } } | null } }).__chimeraEngine.latest && { ...(window as never as { __chimeraEngine: { latest: { t: { clock: number; voicing: number; gate: number; f0: number } } } }).__chimeraEngine.latest.t, body: (window as never as { __chimeraEngine: { latest: { body: { female: number; child: number; throat: number } } } }).__chimeraEngine.latest.body });
 const next = () => page.locator(".syl.next").textContent();
 const params = () => fetch(`${base}/params`).then((r) => r.json() as Promise<Record<string, number>>);
 
@@ -186,6 +186,27 @@ try {
   await host("param", "gain=-30");
   await until("host automation moves the volume slider", async () => Number(await page.locator(".volume input").inputValue()) === 0);
   await host("param", "gain=0");
+
+  // ---- the throat dial: a host parameter, turned live (the note goes on), experimental marked
+  const throat = page.getByRole("slider", { name: "Throat" });
+  await throat.focus();
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("ArrowUp");
+  await until("the throat dial moves the host parameter", async () => Math.abs((await params()).throat - 0.2) < 1e-4);
+  check("its gesture is open while moving", (await (await host("gestures")).text()).includes("begin throat"));
+  await until("and ends when the moves stop", async () => (await (await host("gestures")).text()).includes("end throat"));
+  await until("the voice gets it", async () => Math.abs((await tele())!.body.throat - 0.2) < 1e-4);
+  check("a realistic throat isn't marked", (await page.locator(".throat-dial.warned").count()) === 0);
+  await host("note", 60);
+  await until("a note sounds", async () => (await tele())!.voicing > 0.3);
+  await host("param", "throat=5");
+  await until("host automation turns the dial", async () => (await throat.getAttribute("aria-valuetext")) === "+5.0 cm, Experimental");
+  check("and marks it experimental", (await page.locator(".throat-dial.warned .enc-warning").isVisible()) && (await page.locator(".throat-dial .enc-zone").count()) === 2);
+  await until("the sounding voice turns with it, the note going on", async () => Math.abs((await tele())!.body.throat - 5) < 1e-4 && (await tele())!.voicing > 0.3);
+  await page.locator(".throat-control").screenshot({ path: `${outDir}/throat-experimental.png` });
+  await host("off", 60);
+  await host("param", "throat=0");
+  await until("and back", async () => (await throat.getAttribute("aria-valuetext")) === "±0.0 cm");
 
   // ---- the body
   await page.getByRole("radio", { name: "Female" }).click();

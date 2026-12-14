@@ -1143,47 +1143,63 @@ body {
   filter: drop-shadow(0 0 3px rgba(79, 182, 242, 0.9));
 }
 
-/* the throat's length beyond the body's own: a small stepper beside the body pad */
+/* the throat's length beyond the body's own: a small dial beside the body pad (Encoder) */
 .throat-control {
   display: flex;
   align-items: center;
-  gap: 3px;
+}
+
+.throat-dial {
+  grid-template-columns: auto auto;
+  grid-template-areas: "dial label" "dial readout" "dial warning";
+  justify-items: start;
+  column-gap: 6px;
+  row-gap: 0;
+}
+
+.throat-dial .enc-label {
+  grid-area: label;
   font-size: 11px;
-  letter-spacing: 0.06em;
+}
+
+.throat-dial .enc-dial {
+  grid-area: dial;
+  width: 40px;
+}
+
+.throat-dial .enc-readout {
+  grid-area: readout;
+  justify-content: flex-start;
+}
+
+.throat-dial .enc-value {
+  font-size: 15px;
+}
+
+.throat-dial .enc-unit {
+  font-size: 11px;
+}
+
+/* stretches of a scale outside what is real (an experimental throat) */
+.enc-zone {
+  fill: none;
+  stroke: var(--red);
+  stroke-width: 2.4;
+  stroke-linecap: butt;
+}
+
+.enc-warning {
+  grid-area: warning;
+  font-size: 11px;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--blue-mid);
-  outline: none;
+  color: var(--red);
   white-space: nowrap;
 }
 
-.throat-control:focus-visible output {
-  color: var(--blue);
-}
-
-.throat-control button {
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  line-height: 14px;
-  font: inherit;
-  color: inherit;
-  background: none;
-  border: 1px solid currentColor;
-  border-radius: 3px;
-  cursor: pointer;
-}
-
-.throat-control button:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.throat-control output {
-  min-width: 5.2em;
-  text-align: center;
-  color: var(--blue);
-  font-variant-numeric: tabular-nums;
-  cursor: default;
+.encoder.warned .enc-value {
+  color: var(--red);
+  text-shadow: 0 0 2px var(--red);
 }
 
 .volume,
@@ -3310,6 +3326,17 @@ html[data-theme="plate"] body {
 .theme-plate .enc-arc { stroke: var(--slot); stroke-width: 2.6; stroke-linecap: butt; opacity: 0.9; }
 .theme-plate .enc-pointer { stroke: #f4ecd8; stroke-width: 2.4; stroke-linecap: round; }
 .theme-plate .enc-hub { fill: #4a4139; }
+.theme-plate .enc-zone { stroke: var(--red); stroke-width: 3; opacity: 0.9; }
+.theme-plate .enc-warning { color: var(--red); font-weight: 700; letter-spacing: 0.12em; }
+/* the throat's small knob: the reading a short glass beside it */
+.theme-plate .throat-dial .enc-readout {
+  width: auto;
+  margin-top: 1px;
+  padding: 2px 6px 1px;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 0 4px;
+}
 
 /* the reading: a blue 16-segment LED display (Segments.tsx) behind a glass, the unit printed on
    the glass in white */
@@ -3376,6 +3403,13 @@ html[data-theme="plate"] body {
   stroke: #79caff;
   fill: #79caff;
   filter: drop-shadow(0 0 1.2px #3aa2ff) drop-shadow(0 0 3px rgba(40, 140, 255, 0.55));
+}
+
+/* an experimental value lights the display red */
+.theme-plate .encoder.warned .segments .seg-on {
+  stroke: #ff6a4a;
+  fill: #ff6a4a;
+  filter: drop-shadow(0 0 1.2px #ff4020) drop-shadow(0 0 3px rgba(255, 70, 30, 0.55));
 }
 
 .theme-plate .enc-unit {

@@ -19,6 +19,12 @@ export interface EncoderSpec {
   onChange: (v: number) => void;
   /** big numeral and its unit */
   format: (v: number) => { value: string; unit: string };
+  /** where the value's arc starts (a signed control's 0); the range's start if left out */
+  origin?: number;
+  /** stretches of the range outside what is real (an experimental throat), marked on the scale */
+  zones?: { from: number; to: number }[];
+  /** a word under the readout, shown while `on` (its room is kept while it's off) */
+  warning?: { text: string; on: boolean };
 }
 
 const TICKS = 10;
@@ -31,10 +37,10 @@ const SPAN = (270 * Math.PI) / 180;
  * dial is relative: up or right raises the value. On touch, vertical swipes scroll the page
  * (touch-action: pan-y) and only horizontal drags edit.
  */
-export function Encoder(props: EncoderSpec & { slot: number }) {
-  const { label, value, min, max, log, step, onChange, format, slot } = props;
+export function Encoder(props: EncoderSpec & { slot: number; color?: string; className?: string }) {
+  const { label, value, min, max, log, step, onChange, format, slot, zones, warning, origin } = props;
   const id = useId();
-  const color = SLOTS[slot % 4];
+  const color = props.color ?? SLOTS[slot % 4];
   const toPos = (v: number) => (log ? (Math.log(v) - Math.log(min)) / (Math.log(max) - Math.log(min)) : (v - min) / (max - min));
   const fromPos = (p: number) => {
     const u = Math.min(1, Math.max(0, p));
@@ -47,10 +53,19 @@ export function Encoder(props: EncoderSpec & { slot: number }) {
   const led = useStore((s) => !!s.view.plate && s.mode !== "bestiary");
   const drag = useRef<{ x: number; y: number; pos: number; id: number; touch: boolean } | null>(null);
   const at = (u: number, r: number) => [Math.cos(A0 - u * SPAN) * r, -Math.sin(A0 - u * SPAN) * r];
-  const [x0, y0] = at(0, 30), [x1, y1] = at(pos, 30), [px, py] = at(pos, 23);
-  const arc = pos > 0.002 ? `M${x0.toFixed(2)} ${y0.toFixed(2)}A30 30 0 ${pos * 270 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}` : "";
+  const o = origin === undefined ? 0 : Math.min(1, Math.max(0, toPos(origin)));
+  const [lo, hi] = pos < o ? [pos, o] : [o, pos];
+  const [x0, y0] = at(lo, 30), [x1, y1] = at(hi, 30), [px, py] = at(pos, 23);
+  const arc = hi - lo > 0.002 ? `M${x0.toFixed(2)} ${y0.toFixed(2)}A30 30 0 ${(hi - lo) * 270 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}` : "";
+  // the zones as arcs just outside the ticks
+  const zoneArcs = (zones ?? []).map(({ from, to }) => {
+    const u0 = Math.min(1, Math.max(0, toPos(from))), u1 = Math.min(1, Math.max(0, toPos(to)));
+    const [ax, ay] = at(u0, 40.5), [bx, by] = at(u1, 40.5);
+    return `M${ax.toFixed(2)} ${ay.toFixed(2)}A40.5 40.5 0 ${(u1 - u0) * 270 > 180 ? 1 : 0} 1 ${bx.toFixed(2)} ${by.toFixed(2)}`;
+  });
+  const warned = !!warning?.on;
   return (
-    <div className="encoder" style={{ "--slot": color } as React.CSSProperties}>
+    <div className={`encoder${props.className ? ` ${props.className}` : ""}${warned ? " warned" : ""}`} style={{ "--slot": color } as React.CSSProperties}>
       <label className="enc-label" htmlFor={id}>
         {label}
       </label>
@@ -81,6 +96,9 @@ export function Encoder(props: EncoderSpec & { slot: number }) {
             const [ax, ay] = at(i / TICKS, 35), [bx, by] = at(i / TICKS, 39);
             return <line key={i} x1={ax} y1={ay} x2={bx} y2={by} className="enc-tick" />;
           })}
+          {zoneArcs.map((d) => (
+            <path key={d} d={d} className="enc-zone" />
+          ))}
           <circle r="30" className="enc-ring" />
           {arc && <path d={arc} className="enc-arc" />}
           <line x1="0" y1="0" x2={px} y2={py} className="enc-pointer" />
@@ -93,7 +111,7 @@ export function Encoder(props: EncoderSpec & { slot: number }) {
           {...(step && !log
             ? { min, max, step, value, onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(Number(e.target.value)) }
             : { min: 0, max: 1000, step: 1, value: Math.round(pos * 1000), onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(fromPos(Number(e.target.value) / 1000)) })}
-          aria-valuetext={`${shown.value} ${shown.unit}`.trim()}
+          aria-valuetext={`${shown.value} ${shown.unit}${warned ? `, ${warning.text}` : ""}`.trim()}
         />
       </div>
       <div className="enc-readout">
@@ -122,6 +140,12 @@ export function Encoder(props: EncoderSpec & { slot: number }) {
           </span>
         )}
       </div>
+      {warning && (
+        // always there (hidden when not warned), so the screen under it doesn't jump
+        <span className="enc-warning" aria-hidden={!warned} style={warned ? undefined : { visibility: "hidden" }}>
+          {warning.text}
+        </span>
+      )}
     </div>
   );
 }

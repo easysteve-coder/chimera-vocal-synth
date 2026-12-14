@@ -26,6 +26,11 @@ const ARTIC_KEYS = CONTROL_KEYS.slice(0, 17);
 const SOURCE_KEYS = ["f0", "glide", "pressure", "breathiness", "tension", "fry", "roughness", "vibratoDepth", "vibratoRate", "drift", "voiced", "brightness", "whisper", "falsetto", "belt", "scream", "chaos", "growl"];
 /** gestures taken from one schedule message */
 const MAX_GESTURES = 4000;
+/** A throat turned past what the playing voice's sections fit is rebuilt this long after the dial
+ *  last moved (s), when the voice is quiet: a new voice starts from rest. */
+const THROAT_REST = 0.3;
+/** quieter than this (peak of a quantum), a swap to a rebuilt voice isn't heard */
+const SWAP_QUIET = 1e-4;
 
 /** What the engine says about the creature it switched to (crates/chimera-wasm/src/lib.rs). */
 interface CreatureInfo {
@@ -44,6 +49,8 @@ class ChimeraProcessor extends AudioWorkletProcessor {
   private blocks = 0;
   private load = 0;
   private creature: CreatureInfo | null = null;
+  /** samples since the throat last moved, while a rebuild may be due (null: none) */
+  private throatRest: number | null = null;
 
   constructor(options: { processorOptions: { module: WebAssembly.Module } }) {
     super();
@@ -106,7 +113,12 @@ class ChimeraProcessor extends AudioWorkletProcessor {
     switch (m.type) {
       case "body":
         x.engine_set_body(h, m.body.female, m.body.child, m.body.throat ?? 0);
+        this.throatRest = null;
         this.postReady();
+        break;
+      case "throat":
+        x.engine_set_throat(h, m.throat);
+        this.throatRest = 0;
         break;
       case "artic": {
         const v = this.values();
@@ -195,6 +207,7 @@ class ChimeraProcessor extends AudioWorkletProcessor {
       this.fail(err);
     }
     for (let c = 1; c < out.length; c++) out[c].set(ch0);
+    if (this.throatRest !== null && !this.failed) this.settleThroat(ch0);
     const dt = Date.now() - t0;
     const budget = (ch0.length / sampleRate) * 1000;
     this.load += 0.05 * (dt / budget - this.load);
@@ -207,6 +220,28 @@ class ChimeraProcessor extends AudioWorkletProcessor {
       }
     }
     return true;
+  }
+
+  /**
+   * Once the throat has rested, rebuild the voice for it if its sections no longer fit (shorter
+   * than they allow, or longer than they resolve), and only while nothing sounds. Allocates, as a
+   * body switch does; the dial's moves before it allocated nothing.
+   */
+  private settleThroat(out: Float32Array): void {
+    const x = this.x, h = this.h;
+    this.throatRest! += out.length;
+    if (this.throatRest! < THROAT_REST * sampleRate || this.creature) return;
+    if (!x.engine_wants_rebuild(h)) {
+      this.throatRest = null;
+      return;
+    }
+    let peak = 0;
+    for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
+    if (!x.engine_resting(h) || peak > SWAP_QUIET) return;
+    const b = this.body();
+    x.engine_set_body(h, b.female, b.child, b.throat ?? 0);
+    this.throatRest = null;
+    this.postReady();
   }
 
   /** The human voice's telemetry block → the message the UI reads. */

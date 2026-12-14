@@ -3,7 +3,7 @@
  * next syllable at its pitch. A key pressed while the previous one is still down sings legato
  * (the previous syllable's coda runs straight into the next onset); a "-" in the lyrics holds
  * the vowel onto a new pitch (melisma). Releasing the sounding key while another is still down
- * glides back to that key on the same vowel. Key velocity sets the breath.
+ * glides back to that key on the same vowel. Key velocity sets the lung pressure (notePressure).
  * Sing sings the same words to a tune (src/song): fitted to its phrases, planned whole (planSong)
  * and sent as one score. The words, their language, the tune, tempo and key are kept on the device.
  */
@@ -13,7 +13,7 @@ import { inPlugin, setParam } from "../audio/pluginBridge.ts";
 import { g2p, zh } from "./speech.ts";
 import { hasHan, lyricsToSyllables, type Lang, type Syllable } from "../wasm/engine.ts";
 import { planSong, planNoteOn, planNoteOff, planMelisma } from "../wasm/engine.ts";
-import { EXHALE_LABEL } from "../wasm/engine.ts";
+import { DEFAULT_SOURCE, EXHALE_LABEL } from "../wasm/engine.ts";
 import type { Gesture } from "../wasm/types.ts";
 import { nearestBody, type BodyMix } from "./body.ts";
 import { TUNES } from "../song/tunes.ts";
@@ -253,6 +253,8 @@ interface Sounding {
   syl: Syllable;
   tag: number;
   note: RollNote;
+  /** its velocity's share of the breath (`breathShare`), for its coda too */
+  breath: number;
 }
 
 let sounding: Sounding | null = null;
@@ -289,8 +291,30 @@ const tails: number[] = [];
 /** endings whose breath-out has not been dropped by a following note */
 let exhalesLive = false;
 
-/** breath level for a key velocity (1 at the on-screen keys' default of 96) */
-const breathFor = (velocity: number) => 0.62 + 0.4 * Math.min(1, Math.max(0, velocity / 96)) + 0.12 * Math.max(0, (velocity - 96) / 31);
+/** the softest lung pressure a played note gets (cmH₂O), unless the breath itself is less */
+export const SOFTEST_PRESSURE = 2.8;
+/** the Breath dial's maximum (cmH₂O), as the plugin's */
+export const BREATH_MAX = 22;
+
+/**
+ * The lung pressure (cmH₂O) of a note played at this velocity, for a breath (the Breath dial) that
+ * is the pressure at the on-screen keys' default velocity of 96: 0.32 of it at velocity 0 (not
+ * under SOFTEST_PRESSURE) to 1.5 of it at 127 (not over BREATH_MAX; the voice's gate tops out at
+ * 1.5 too). The same as the plugin's (`note_pressure` in crates/chimera/src/control/singer.rs).
+ */
+export function notePressure(breath: number, velocity: number, max = BREATH_MAX): number {
+  const v = Number.isFinite(velocity) ? Math.min(127, Math.max(0, velocity)) : 96;
+  const f = v <= 96 ? 0.32 + (0.68 * v) / 96 : 1 + (0.5 * (v - 96)) / 31;
+  return Math.min(Math.max(max, breath), Math.max(Math.min(SOFTEST_PRESSURE, breath), breath * f));
+}
+
+/** A velocity's lung pressure as a share of the breath: the voice's breath gate for the note. */
+export const breathShare = (breath: number, velocity: number) => (breath > 0 ? notePressure(breath, velocity) / breath : 1);
+
+const scaleBreath = (gs: Gesture[], share: number) => {
+  if (share !== 1) for (const g of gs) if (g.targets.breath !== undefined) g.targets = { ...g.targets, breath: g.targets.breath * share };
+  return gs;
+};
 
 const now = () => engine.voiceClock() ?? 0;
 
@@ -309,7 +333,7 @@ function parentOf(syls: Syllable[], i: number): Syllable {
   return AH;
 }
 
-function startNote(syl: Syllable, midi: number, velocity: number, body: BodyMix, text: string): void {
+function startNote(syl: Syllable, midi: number, breath: number, body: BodyMix, text: string): void {
   const t = now();
   const tag = nextTag;
   nextTag += 2;
@@ -323,10 +347,8 @@ function startNote(syl: Syllable, midi: number, velocity: number, body: BodyMix,
     from.note.t1 = t;
   }
   const gs: Gesture[] = planNoteOn(syl, midi, { body, vibrato: useSing.getState().vibrato, tag, legatoFrom: from ? { syl: from.syl, midi: from.midi } : undefined });
-  const breath = breathFor(velocity);
-  for (const g of gs) if (g.targets.breath !== undefined) g.targets = { ...g.targets, breath: g.targets.breath * breath };
-  engine.scheduleGestures(gs);
-  sounding = { midi, syl, tag, note: addNote(midi, t, text) };
+  engine.scheduleGestures(scaleBreath(gs, breath));
+  sounding = { midi, syl, tag, note: addNote(midi, t, text), breath };
 }
 
 /** The held vowel moves to a new pitch (melisma, or back to a key still down). */
@@ -366,7 +388,7 @@ export function followPluginNote(note: number, sung: number, serial: number, clo
     s.midi = note;
     s.note = addNote(note, clock, pressed ? syl.text : "~");
   } else {
-    sounding = { midi: note, syl: syl.melisma ? parentOf(syls, sung) : syl, tag: 0, note: addNote(note, clock, syl.text) };
+    sounding = { midi: note, syl: syl.melisma ? parentOf(syls, sung) : syl, tag: 0, note: addNote(note, clock, syl.text), breath: 1 };
   }
 }
 
@@ -377,7 +399,8 @@ export function clearPluginNotes(): void {
   pluginNote = -1;
 }
 
-export function singNoteOn(midi: number, velocity: number, body: BodyMix): void {
+/** A key went down; `breath` is the Breath dial (cmH₂O), the lung pressure at velocity 96. */
+export function singNoteOn(midi: number, velocity: number, body: BodyMix, breath = DEFAULT_SOURCE.pressure): void {
   stopDemo();
   keys = keys.filter((k) => k !== midi).concat(midi);
   const st = useSing.getState();
@@ -386,7 +409,7 @@ export function singNoteOn(midi: number, velocity: number, body: BodyMix): void 
   const syl = syls[i];
   if (syl.melisma && sounding) glide(midi, syl.text);
   // a melisma with nothing held: sing its vowel again, without the onset
-  else startNote(syl.melisma ? { ...parentOf(syls, i), onset: [] } : syl, midi, velocity, body, syl.text);
+  else startNote(syl.melisma ? { ...parentOf(syls, i), onset: [] } : syl, midi, breathShare(breath, velocity), body, syl.text);
   useSing.setState({ cursor: (i + 1) % syls.length });
 }
 
@@ -409,7 +432,7 @@ export function singNoteOff(midi: number, body: BodyMix): void {
   if (!gs.length) return;
   const tag = nextTag;
   nextTag += 2;
-  engine.scheduleGestures(gs.map((g) => ({ ...g, tag: g.label === EXHALE_LABEL ? tag + 1 : tag })));
+  engine.scheduleGestures(scaleBreath(gs, s.breath).map((g) => ({ ...g, tag: g.label === EXHALE_LABEL ? tag + 1 : tag })));
   tails.push(tag);
   if (tails.length > 8) tails.shift(); // long finished by now
   exhalesLive = true;

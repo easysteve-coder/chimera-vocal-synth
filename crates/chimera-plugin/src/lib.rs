@@ -24,6 +24,9 @@ mod editor;
 pub mod http;
 pub mod speech;
 
+use chimera::anatomy::human::BodyMix;
+use chimera::engine::Engine;
+
 use self::core::{BREATH_MAX, Core, Event, MIN_SAMPLE_RATE, Prepared, Settings, Shared, Transport, VoiceParams};
 
 /// The pronouncing dictionary, parsed once (off the audio thread).
@@ -139,6 +142,10 @@ pub struct ChimeraParams {
     pub env_chaos: BoolParam,
     #[id = "env_growl"]
     pub env_growl: BoolParam,
+    /// the throat's length beyond the body's own (cm, `BodyMix::throat`): turned in the playing
+    /// voice; past `BodyMix::THROAT_REALISTIC` it is experimental, and says so
+    #[id = "throat"]
+    pub throat: FloatParam,
     #[persist = "settings"]
     pub settings: RwLock<Settings>,
     /// the editor window's size (points)
@@ -149,6 +156,21 @@ pub struct ChimeraParams {
 /// A time in seconds, shown in milliseconds.
 fn seconds(name: &str, default: f64, min: f32, max: f32) -> FloatParam {
     FloatParam::new(name, default as f32, FloatRange::Skewed { min, max, factor: FloatRange::skew_factor(-1.0) }).with_unit(" ms").with_value_to_string(Arc::new(|v| format!("{:.0}", v * 1000.0))).with_string_to_value(Arc::new(|t| t.trim().trim_end_matches("ms").trim().parse::<f32>().ok().map(|v| v / 1000.0)))
+}
+
+/// The throat (cm): "+1.2 cm", and past what a person has "+5.0 cm (experimental)". The unit is
+/// part of the value's text (not `with_unit`, which a host would put after the mark).
+pub fn throat_param() -> FloatParam {
+    let (lo, hi) = BodyMix::THROAT_RANGE;
+    FloatParam::new("Throat", 0.0, FloatRange::Linear { min: lo as f32, max: hi as f32 })
+        .with_step_size(0.1)
+        .with_value_to_string(Arc::new(|v| {
+            let v = (v * 10.0).round() / 10.0;
+            let sign = if v > 0.0 { "+" } else if v < 0.0 { "-" } else { "" };
+            let mark = if BodyMix::throat_experimental(v as f64) { " (experimental)" } else { "" };
+            format!("{sign}{:.1} cm{mark}", v.abs())
+        }))
+        .with_string_to_value(Arc::new(|t| t.trim().trim_end_matches("(experimental)").trim().trim_end_matches("cm").trim().trim_start_matches('+').parse::<f32>().ok()))
 }
 
 fn percent(name: &str, default: f64) -> FloatParam {
@@ -191,6 +213,7 @@ impl Default for ChimeraParams {
             env_scream: BoolParam::new("Envelope Scream", true),
             env_chaos: BoolParam::new("Envelope Chaos", true),
             env_growl: BoolParam::new("Envelope Growl", true),
+            throat: throat_param(),
             settings: RwLock::new(Settings::default()),
             window: RwLock::new(bridge::WINDOW_DEFAULT),
         }
@@ -225,8 +248,23 @@ impl ChimeraParams {
             env_delay: self.env_delay.value(),
             env_rise: self.env_rise.value(),
             env_styles: [self.env_whisper.value(), self.env_falsetto.value(), self.env_belt.value(), self.env_scream.value(), self.env_chaos.value(), self.env_growl.value()],
+            throat: self.throat.value(),
         }
     }
+}
+
+/// Work for nih-plug's background thread.
+pub enum Task {
+    /// build a voice for this body (`Core::wants_voice`)
+    Voice(BodyMix),
+}
+
+/// The throat a project's saved settings (JSON) hold (cm; 0 if none), for one saved before the
+/// throat was a host parameter.
+pub fn saved_throat(settings: Option<&str>) -> f64 {
+    let Some(json) = settings else { return 0.0 };
+    let throat = serde_json::from_str::<serde_json::Value>(json).ok().and_then(|v| v.get("body")?.get("throat")?.as_f64()).unwrap_or(0.0);
+    BodyMix::with_throat(0.0, 0.0, throat).throat
 }
 
 pub struct Chimera {
@@ -272,7 +310,7 @@ impl Plugin for Chimera {
     const SAMPLE_ACCURATE_AUTOMATION: bool = false;
 
     type SysExMessage = ();
-    type BackgroundTask = ();
+    type BackgroundTask = Task;
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
@@ -296,6 +334,23 @@ impl Plugin for Chimera {
         for (id, on) in [("env_whisper", false), ("env_falsetto", false), ("env_belt", false), ("env_scream", true), ("env_chaos", true), ("env_growl", true)] {
             state.params.entry(id.to_string()).or_insert(ParamValue::Bool(on));
         }
+        // and kept its throat in its settings (version 1): it becomes the parameter's value
+        if !state.params.contains_key("throat") {
+            state.params.insert("throat".to_string(), ParamValue::F32(saved_throat(state.fields.get("settings").map(String::as_str)) as f32));
+        }
+    }
+
+    // a voice rebuilt for a throat turned live: built here, off the audio thread
+    fn task_executor(&mut self) -> TaskExecutor<Self> {
+        let shared = self.shared.clone();
+        Box::new(move |task| match task {
+            Task::Voice(body) => {
+                let fs = shared.sample_rate();
+                if fs >= MIN_SAMPLE_RATE {
+                    shared.send_throat_voice(Engine::prepare_voice(fs, body), body);
+                }
+            }
+        })
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -362,6 +417,9 @@ impl Plugin for Chimera {
                 core.render(&mut mono[at..n]);
             }
             core.end_block(n, &shared);
+            if let Some(body) = core.wants_voice() {
+                context.execute_background(Task::Voice(body));
+            }
         }));
         // a panic, or a non-finite sample (an unstable airway): silence, for good, rather than
         // sending NaN into the host's mix bus

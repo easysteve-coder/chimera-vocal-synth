@@ -92,6 +92,10 @@ export function sendToPlugin(m: ToWorklet): void {
     case "body":
       ipc({ type: "body", body: m.body });
       break;
+    // the throat is a host parameter: the audio thread turns it in the playing voice
+    case "throat":
+      setParam("throat", m.throat);
+      break;
     case "source": {
       const rest: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(m.values)) {
