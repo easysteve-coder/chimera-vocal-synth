@@ -8,6 +8,7 @@ mod compare;
 mod diagnose;
 mod js;
 mod render;
+mod voicematch;
 mod wav;
 
 use chimera::anatomy::human::{BodyMix, HumanBody, VoiceTrait};
@@ -37,6 +38,12 @@ usage: chimera <command> [args] [--float]
                  [--against earlier/score.json]  (score.json: distance to the singer, and the verdict)
   compare tsp    [tsp-dir] [outdir] [--speakers FA,MA,…] [--jobs n] [--dump]
                  [--against earlier/score.json]  (distance to 23 real speakers, phone by phone)
+  match          <recording.wav> [--vowels a,e,i,o,u] [--out preset.json] [--report report.md]
+                 [--experimental] [--source] [--budget renders] [--jobs n]
+                 (fits the body blend and voice traits so the recording's sustained vowels and CHIMERA's
+                 measure alike: a voice preset and a report; docs/matching.md)
+  match identify [outdir] [--n 6] [--budget renders] [--seed s] [--source]
+                 (the same on CHIMERA voices with known settings: recovered against true)
   calibrate vowels     [male|female|child|all] [--missing] [--out file]
                        (--missing: fit only vowels the table lacks; existing entries stay untouched)
   calibrate consonants [--out file]
@@ -134,6 +141,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
     if !traits.is_empty() && args.first().is_some_and(|a| a == "calibrate") {
         return Err("calibrate fits the bodies' own tables: --trait doesn't apply".to_string());
     }
+    if !traits.is_empty() && args.first().is_some_and(|a| a == "match") {
+        return Err("match fits the traits itself: --trait doesn't apply".to_string());
+    }
     let _ = TRAIT_FLAGS.set(traits);
     let ctx = Ctx { float };
     let cmd: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
@@ -159,6 +169,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         ["compare", "csd", ..] => compare::csd(&ctx, &args[2..]),
         ["compare", "tsp", ..] => compare::tsp::run(&ctx, &args[2..]),
         ["diagnose", ..] => diagnose::run(&ctx, &args[1..]),
+        ["match", ..] => voicematch::run(&ctx, &args[1..]),
         ["syllables", text] => {
             let lang = match args.get(2).map(String::as_str) {
                 None | Some("en") => Lang::En,
