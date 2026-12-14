@@ -563,7 +563,8 @@ for (const slowAt of ["48000", "any", "48000-gesture"]) {
   await page.getByRole("button", { name: /^Cancel$/ }).waitFor({ timeout: 10000 });
   const atStart = await page.evaluate(() => (window as unknown as { __startLevel: number | null }).__startLevel);
   logs.push(`[video-tail] output rms while singing ${singing.toFixed(4)}, as the clip starts ${atStart?.toFixed(4)}`);
-  if (singing < 0.005) errors.push(`[video-tail] the song wasn't sounding when Record video was pressed (rms ${singing})`);
+  // 0.005 at upstream's output gain; this fork's is 2.0e-7 / 5.5e-7 of it (velocity → lung pressure)
+  if (singing < 0.002) errors.push(`[video-tail] the song wasn't sounding when Record video was pressed (rms ${singing})`);
   if (atStart === null || atStart >= 0.003) errors.push(`[video-tail] the clip started on the last song's tail (rms ${atStart})`);
   await page.close();
 }

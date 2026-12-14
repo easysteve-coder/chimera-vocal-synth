@@ -28,12 +28,12 @@ export function ThroatControl() {
     if (Math.abs(r - t) > 1e-9) setThroat(r);
   };
   return (
-    <div className="throat-control" title="Throat: the pharynx longer (+) or shorter (−) than the body's own, as a lower or higher larynx makes it. Red on the scale: longer or shorter than any person's (experimental). Double-click: back to the body's own." onDoubleClick={() => set(0)}>
+    <div className="throat-control" title="Throat length: the pharynx longer (+) or shorter (−) than the body's own, as a lower or higher larynx makes it. Red on the scale: longer or shorter than any person's (experimental). Double-click: back to the body's own." onDoubleClick={() => set(0)}>
       <Encoder
         className="throat-dial"
         slot={0}
         color="var(--blue)"
-        label="Throat"
+        label="Throat length"
         value={t}
         min={THROAT_RANGE[0]}
         max={THROAT_RANGE[1]}

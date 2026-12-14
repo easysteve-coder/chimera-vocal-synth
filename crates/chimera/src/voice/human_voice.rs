@@ -73,6 +73,9 @@ fn default_brightness() -> f64 {
 /// its 0.8 (hill-climb log, experiment 30).
 pub const DEFAULT_SOURCE: VoiceSource = VoiceSource { f0: 110.0, glide: 0.06, pressure: 7.2, breathiness: 0.15, tension: 0.5, fry: 0.0, roughness: 0.1, vibrato_depth: 0.0, vibrato_rate: 6.0, drift: 5.0, voiced: true, brightness: 0.25, whisper: 0.0, falsetto: 0.0, belt: 0.0, scream: 0.0, chaos: 0.0, growl: 0.0 };
 
+/// Default (and minimum) pitch glide time constant while a score controls pitch (s).
+pub const SCORE_GLIDE: f64 = 0.03;
+
 /// Vocal effort from the lung pressure (cmH₂O). The folds read 0.8 less than the lungs while the
 /// lungs' port took its share, so `(lungs − 3)/10` was this law on the same folds' pressure. The port's fix
 /// moves neither the folds' pressure nor their effort (hill-climb log, experiment 32).
@@ -436,6 +439,13 @@ pub struct HumanVoice {
     /// one-pole coefficient per control step
     ph_target: f64,
     ph_coef: f64,
+    /// smoothed pitch bend ratio
+    pub(crate) bend_sm: f64,
+    /// pitch glide time constant while a score controls pitch (s), floored at [`SCORE_GLIDE`]
+    pub score_glide: f64,
+    /// optional pitch-bend glide time constant override (s); `None` uses [`SCORE_GLIDE`] while a
+    /// score controls pitch and `source.glide` otherwise
+    pub bend_glide: Option<f64>,
 }
 
 /// How many times the airway is oversampled at this output rate: the smallest factor that puts
@@ -522,6 +532,9 @@ impl HumanVoice {
             bend: 1.0,
             ph_target: body.pharynx,
             ph_coef: 1.0 - exp(-(64.0 / fs_out) / PHARYNX_GLIDE),
+            bend_sm: 1.0,
+            score_glide: SCORE_GLIDE,
+            bend_glide: None,
         };
         let x = v.artic.x;
         v.airway.apply(&x, 0.0);
@@ -698,7 +711,8 @@ impl HumanVoice {
 
     pub fn pitch_settled(&self) -> bool {
         let target = self.source.f0 * self.bend;
-        !(target > 0.0 && self.f0 > 0.0) || crate::math::ln(self.f0 / target).abs() < 5.0 / 1200.0 * core::f64::consts::LN_2
+        let now = self.f0 * self.bend_sm;
+        !(target > 0.0 && now > 0.0) || crate::math::ln(now / target).abs() < 5.0 / 1200.0 * core::f64::consts::LN_2
     }
 
     /// Let `n` output samples pass without simulating them (the engine asleep): the control step's
@@ -973,10 +987,20 @@ impl HumanVoice {
         // vocal effort follows the pressure actually applied: a harder breath (a louder sung note)
         // gives wider, sharper-closing pulses, as in real phonation, not just more flow
         self.glottis.params.effort = effort_at(drive * gate);
-        // pitch glide
-        let g = js_max(0.002, if self.score_f0.is_some() { 0.03 } else { self.source.glide });
-        self.f0 *= pow(f0_target * self.bend / self.f0, 1.0 - exp(-dt / g));
-        self.glottis.params.f0 = self.f0;
+        // pitch glide: scored note pitch uses score_glide (floored at 30 ms) while unscored pitch
+        // follows source.glide; pitch bend uses bend_glide if set, else 30 ms when scored and
+        // source.glide otherwise
+        let g = if self.score_f0.is_some() { js_max(SCORE_GLIDE, self.score_glide) } else { js_max(0.002, self.source.glide) };
+        self.f0 *= pow(f0_target / self.f0, 1.0 - exp(-dt / g));
+        let gb = match self.bend_glide {
+            Some(b) => js_max(0.002, b),
+            None if self.score_f0.is_some() => SCORE_GLIDE,
+            None => js_max(0.002, self.source.glide),
+        };
+        if self.bend != 1.0 || self.bend_sm != 1.0 {
+            self.bend_sm *= pow(self.bend / self.bend_sm, 1.0 - exp(-dt / gb));
+        }
+        self.glottis.params.f0 = self.f0 * self.bend_sm;
         // smoothed mean flow per tract node (for particle speeds)
         let a = 1.0 - exp(-dt / 0.03);
         let n_ph = self.airway.n_ph;

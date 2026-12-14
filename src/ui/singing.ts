@@ -170,6 +170,7 @@ export const useSing = create<SingState>((set, get) => ({
   setVibrato: (cents) => {
     set({ vibrato: cents });
     if (inPlugin) setParam("vibrato", cents);
+    else engine.setSungVibrato(cents);
   },
   setLive: (on) => {
     set({ live: on });

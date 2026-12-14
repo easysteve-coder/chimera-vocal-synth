@@ -36,7 +36,8 @@ bundle() { # extension, Info.plist template
   mkdir -p "$dir/Contents/Resources"
   cp target/libchimera_plugin.universal.dylib "$dir/Contents/MacOS/CHIMERA"
   cp LICENSE "$out/THIRD-PARTY-LICENSES.txt" "$dir/Contents/Resources/"
-  sed "s/@VERSION@/$version/g" "$here/$2" > "$dir/Contents/Info.plist"
+  # CFBundleVersion is numbers and dots only: a fork's "0.2.3-de2" is shown, "0.2.3" is the build
+  sed -e "s/@VERSION@/$version/g" -e "s/@BUNDLE_VERSION@/${version%%-*}/g" "$here/$2" > "$dir/Contents/Info.plist"
   printf 'BNDL????' > "$dir/Contents/PkgInfo"
   if [ -n "${CHIMERA_SIGN_IDENTITY:-}" ]; then
     # notarisation wants the hardened runtime and a secure timestamp
