@@ -1,10 +1,10 @@
 /**
  * The 3D head's parts as shaded surfaces, the way an anatomy atlas paints them: skin, skull, brain,
- * spine, teeth, mandible and eyes, each in its tissue's colour (plate.ts TISSUE), lit from the upper
+ * spine, teeth, mandible, eyes and ears, each in its tissue's colour (plate.ts TISSUE), lit from the upper
  * front. The wireframe (beams3d.ts) is the same head with these surfaces left out.
  *
  * Shapes come from the renderer's rest geometry (anatomy3d.ts): rings by height for the skin, skull
- * and brain, prisms for the teeth, a ribbon between the mandible's borders. With the cut on, the
+ * and brain, prisms for the teeth, a ribbon between the mandible's borders, a dish for each ear. With the cut on, the
  * outer shells (skin, skull, brain) keep only their far half (z ≤ 0), the classic midsagittal
  * cut-away, so the airway and the articulators drawn on the midline stay in view.
  */
@@ -116,11 +116,12 @@ export class MeshData {
 
 /** The parts a surface belongs to (as the view's part switches name them). */
 /** (the tongue moves every frame: its surface, and its section on the midline when cut open) */
-export type SurfacePart = "skin" | "skull" | "brain" | "spine" | "jaw" | "teeth" | "eyes" | "tongue" | "tongueCut" | "lips";
+export type SurfacePart = "skin" | "ears" | "skull" | "brain" | "spine" | "jaw" | "teeth" | "eyes" | "tongue" | "tongueCut" | "lips";
 
 /** each tissue's colour: the plate's washes, a little deeper where lighting pales them */
 const COLOR: Record<SurfacePart, string> = {
   skin: TISSUE.flesh,
+  ears: TISSUE.flesh,
   skull: TISSUE.bone,
   brain: "#dcaea0",
   spine: TISSUE.bone,

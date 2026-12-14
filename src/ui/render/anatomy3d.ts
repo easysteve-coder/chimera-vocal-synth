@@ -80,6 +80,14 @@ const LIP_HALF = 3.0;
 const EYE_SHOWS = 0.8;
 /** superellipse exponent of the back half of a cross-section */
 const PB = 2.2;
+/** the ear in the side view (template x, y): the helix's rim from its root over the top and down to
+ *  the lobe, the antihelix, the tragus, and the concha's centre; and how far the rim stands off the
+ *  skin along its length (fraction 0..1 → template cm) */
+const EAR_HELIX: [number, number][] = [[-2.55, 13.4], [-2.85, 14.75], [-3.65, 15.45], [-4.6, 15.25], [-5.2, 14.25], [-5.4, 12.8], [-5.05, 11.3], [-4.55, 10.2], [-3.95, 9.55], [-3.35, 9.65], [-3.0, 10.35]];
+const EAR_ANTIHELIX: [number, number][] = [[-3.15, 14.3], [-3.95, 14.45], [-4.55, 13.5], [-4.6, 12.1], [-4.15, 11.05]];
+const EAR_TRAGUS: [number, number][] = [[-2.7, 11.2], [-2.55, 11.85], [-2.75, 12.35]];
+const EAR_CONCHA: [number, number] = [-3.5, 12.0];
+const earRimOff = (u: number) => 0.25 + 1.2 * Math.sin(Math.PI * u) ** 1.5;
 
 /** a head (or brain) cross-section at one height: front and back on the midline, the bare front
  *  beside the midline feature, half-width, where it is widest, the feature's size and width, and
@@ -559,11 +567,11 @@ function buildRest(model: VoiceModel): Rest {
   // ---- ears
   group(fixed, V.blueDim, 1.05, 0.9, (L) => {
     for (const side of [1, -1]) {
-      onSide(L, [[-2.55, 13.4], [-2.85, 14.75], [-3.65, 15.45], [-4.6, 15.25], [-5.2, 14.25], [-5.4, 12.8], [-5.05, 11.3], [-4.55, 10.2], [-3.95, 9.55], [-3.35, 9.65], [-3.0, 10.35]], (i, n) => (0.25 + 1.2 * Math.sin((Math.PI * i) / (n - 1)) ** 1.5) * k, side);
-      onSide(L, [[-3.15, 14.3], [-3.95, 14.45], [-4.55, 13.5], [-4.6, 12.1], [-4.15, 11.05]], () => 0.55 * k, side);
-      onSide(L, [[-2.7, 11.2], [-2.55, 11.85], [-2.75, 12.35]], () => 0.35 * k, side);
+      onSide(L, EAR_HELIX, (i, n) => earRimOff(i / (n - 1)) * k, side);
+      onSide(L, EAR_ANTIHELIX, () => 0.55 * k, side);
+      onSide(L, EAR_TRAGUS, () => 0.35 * k, side);
       const concha: [number, number][] = [];
-      for (let i = 0; i <= 16; i++) concha.push([-3.5 + 0.6 * Math.cos((i / 16) * Math.PI * 2), 12.0 + 0.85 * Math.sin((i / 16) * Math.PI * 2)]);
+      for (let i = 0; i <= 16; i++) concha.push([EAR_CONCHA[0] + 0.6 * Math.cos((i / 16) * Math.PI * 2), EAR_CONCHA[1] + 0.85 * Math.sin((i / 16) * Math.PI * 2)]);
       onSide(L, concha, () => 0.12 * k, side);
     }
   }, false, "outer");
@@ -960,8 +968,30 @@ function buildRest(model: VoiceModel): Rest {
     const eyesM = new MeshData();
     for (const e of eyes) if (!cut || e[2] < 0) eyesM.sphere(e, eyeR, 18);
 
+    // ears: each a dish inside its outlines, standing off the skin as they do (the skin itself has
+    // none: tools/head/mh-head.py takes them out). The rim runs over the helix and back over the
+    // tragus; rings shrink from it to the concha, whose floor lies just on the skin, rising as the
+    // square of the way out from a third of it (over the antihelix about where its line runs)
+    const earsM = new MeshData();
+    for (const side of cut ? [-1] : [1, -1]) {
+      const helix = catmullRom(EAR_HELIX.map(([x, y]) => onHead(x, y)), 4);
+      const front = catmullRom([EAR_HELIX[EAR_HELIX.length - 1], ...EAR_TRAGUS, EAR_HELIX[0]].map(([x, y]) => onHead(x, y)), 4);
+      const rim: [Vec, number][] = [...helix.map((p, i): [Vec, number] => [p, earRimOff(i / (helix.length - 1)) * k]), ...front.map((p, i): [Vec, number] => [p, (0.25 + 0.1 * Math.sin((Math.PI * i) / front.length)) * k])];
+      const c = onHead(...EAR_CONCHA), floor = 0.12 * k, rows: number[][] = [];
+      for (const t of [0.12, 0.25, 0.38, 0.5, 0.62, 0.74, 0.86, 1]) {
+        const u = Math.max(0, (t - 0.33) / 0.67), row: number[] = [];
+        for (const [p, off] of rim) {
+          const x = c.x + t * (p.x - c.x), y = c.y + t * (p.y - c.y), s = head.at(y);
+          row.push(x, y, side * ((s ? sideZ(s, x) : 0) + floor + (off - floor) * u * u));
+        }
+        rows.push(row);
+      }
+      earsM.grid(rows, true);
+      earsM.fan(rows[0], true);
+    }
+
     return {
-      fixed: [["skull", skull], ["brain", brainM], ["spine", spine], ["teeth", upper], ["eyes", eyesM]],
+      fixed: [["skull", skull], ["brain", brainM], ["spine", spine], ["teeth", upper], ["eyes", eyesM], ["ears", earsM]],
       jaw: [["jaw", mand], ["teeth", lower]],
       skin: { data: skin, rest: new Float32Array(skin.pos), w, c: cw },
     };
@@ -1062,7 +1092,7 @@ export class Anatomy3D {
   private readonly toHead = new THREE.Matrix4();
   /** The parts as shaded surfaces, cut open down the middle or whole, each part shown or not
    *  (null: the wireframe alone). The app's own head sets it each frame. */
-  surfaces: { cut: boolean; parts: { skin: boolean; face: boolean; jaw: boolean; skull: boolean; brain: boolean; spine: boolean; inside: boolean } } | null = null;
+  surfaces: { cut: boolean; parts: { skin: boolean; face: boolean; jaw: boolean; skull: boolean; brain: boolean; spine: boolean; inside: boolean; ears?: boolean } } | null = null;
   private readonly surf = new THREE.Group();
   private readonly jawSurf = new THREE.Group();
   private built: { rest: Rest; cut: boolean; meshes: [SurfacePart, THREE.Mesh][]; skin: THREE.Mesh; set: SurfaceSet } | null = null;
@@ -1270,7 +1300,7 @@ export class Anatomy3D {
       this.built = { rest, cut: want.cut, meshes, skin, set };
     }
     const p = want.parts;
-    const shown: Record<SurfacePart, boolean> = { skin: p.skin, skull: p.skull, brain: p.brain, spine: p.spine, jaw: p.jaw, teeth: p.jaw, eyes: p.face, tongue: p.inside, tongueCut: p.inside, lips: p.skin };
+    const shown: Record<SurfacePart, boolean> = { skin: p.skin, ears: p.ears ?? true, skull: p.skull, brain: p.brain, spine: p.spine, jaw: p.jaw, teeth: p.jaw, eyes: p.face, tongue: p.inside, tongueCut: p.inside, lips: p.skin };
     for (const [part, m] of this.built.meshes) m.visible = shown[part];
     // the jaw turns about the condyles
     const C = rest.condyle;

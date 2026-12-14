@@ -283,6 +283,26 @@ describe("the head on the body", () => {
     expect(d).toBeLessThan(1e-6);
   });
 
+  test("the default heads' nape runs from the neck up to the occiput without a ledge or a hump (the mesh's own nape stood ~2 cm behind the neck)", async () => {
+    const hf = await import("../src/ui/render/headForm.ts");
+    for (const body of ["male", "female", "child"] as const) {
+      const m = new M.VoiceModel(M.BODIES[body], 48000), k = m.tract.scale, f = hf.headFormFor(m)!, g = f.rings!;
+      // the back's midline, from the neck's column (its top, 3.5 cm over the glottis) to 5 cm under the eyes
+      let prev = Infinity, steep = 0;
+      for (let i = 0; i < g.r.length; i++) {
+        const y = g.y0 + i * g.dy;
+        if (y < 3.5 * k || y > f.eye[1] - 5 * k) continue;
+        const x = g.cx - g.r[i][0];
+        if (Number.isFinite(prev)) steep = Math.max(steep, (prev - x) / g.dy);
+        // (going up it only goes back: no hump)
+        expect(x, `${body} at ${y.toFixed(2)}`).toBeLessThanOrEqual(prev + 0.01 * k);
+        prev = x;
+      }
+      // (and never more than 0.8 cm back per cm up: no ledge)
+      expect(steep, body).toBeLessThan(0.8);
+    }
+  });
+
   test("every point's weights sum to 1 (a fitted neck once dropped a share)", () => {
     const { rig } = wear();
     for (let i = 0; i < rig.n; i++) {

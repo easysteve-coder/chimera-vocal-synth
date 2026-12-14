@@ -166,6 +166,25 @@ for i in range(len(Y)):
     if w.max() > 0: R[i] = R[i] + (neck_ring(min(Y[i], 7.5)) - R[i]) * w
     # (and under the jaw, in front, no hollow inside the neck's column: the skin runs from it to the jaw's edge)
     if 0.8 <= Y[i] <= 4.5: R[i] = np.where(back, R[i], np.maximum(R[i], neck_ring(Y[i]) * (1 - ss(3.5, 4.5, Y[i])) + R[i] * ss(3.5, 4.5, Y[i])))
+# the nape: behind, the column's top bridged to the occiput's underside by one smooth curve per angle
+# (a monotone cubic in height, its ends' slopes kept). Left to the mesh, its nape stays where its
+# forward-leaning neck put it, ~2 cm behind the column: a ledge over the column and a hump on it.
+# From the column's top (3) to under the occiput (head-relative: 4.5 below the eyes), fading out
+# towards the sides (the jaw's angle and under the ears keep the mesh's).
+ia, ib = int(np.argmin(np.abs(Y - 3.0))), int(np.argmin(np.abs(Y - (E[1] - 4.5))))
+L = Y[ib] - Y[ia]
+m0 = (R[ia + 1] - R[ia - 1]) / (2 * DY); m1 = (R[ib + 1] - R[ib - 1]) / (2 * DY)
+d = (R[ib] - R[ia]) / L
+# (Fritsch-Carlson: no overshoot, so no new hump or hollow of its own)
+dd = np.where(np.abs(d) < 1e-9, 1e-9, d)
+m0 = np.where(m0 / dd < 0, 0, m0); m1 = np.where(m1 / dd < 0, 0, m1)
+tau = np.minimum(1, 3 / np.maximum(np.hypot(m0 / dd, m1 / dd), 1e-9))
+m0, m1 = m0 * tau, m1 * tau
+wa = 1 - ss(np.radians(50), np.radians(85), PHI)
+for i in range(ia + 1, ib):
+    u = (Y[i] - Y[ia]) / L
+    H = (2*u**3 - 3*u**2 + 1) * R[ia] + (u**3 - 2*u**2 + u) * L * m0 + (-2*u**3 + 3*u**2) * R[ib] + (u**3 - u**2) * L * m1
+    R[i] = R[i] + (H - R[i]) * wa
 # under the jaw, in front, the skin falls from the jaw's edge to the neck no flatter than 1.5 in 1 (a
 # soft slope, not the mesh's near-shelf, which folds the rig's skin when the head turns, tests/rig.test.ts)
 front_ = np.cos(PHI) < 0
