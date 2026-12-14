@@ -9,6 +9,7 @@ import { SampleAnalyser, type Analyser } from "./sampleAnalyser.ts";
 import { preferPlaybackSession } from "./session.ts";
 import type { ToWorklet, FromWorklet, TelemetryMessage, PlannedMessage, CreatureTelemetryMessage } from "../worklet/protocol.ts";
 import type { BodyMix } from "../wasm/types.ts";
+import type { TraitId } from "../ui/body.ts";
 import type { HumanArtic } from "../wasm/types.ts";
 import type { VoiceSource } from "../wasm/types.ts";
 
@@ -461,9 +462,10 @@ export class AudioEngine {
     this.send({ type: "body", body });
   }
 
-  /** Turn the throat (cm) in the playing voice: no new voice (a rebuild follows by itself if needed). */
-  setThroat(throat: number): void {
-    this.send({ type: "throat", throat });
+  /** Turn a voice trait (the throat in cm, …) in the playing voice: no new voice (a rebuild follows
+   *  by itself if needed). */
+  setTrait(id: TraitId, value: number): void {
+    this.send({ type: "trait", id, value });
   }
 
   gate(level: number): void {

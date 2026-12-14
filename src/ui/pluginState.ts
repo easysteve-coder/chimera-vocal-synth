@@ -9,6 +9,7 @@ import { TELE_LABELS, decodeTelemetry } from "../worklet/telemetry.ts";
 import { ENVELOPE_PARAMS, ENV_STYLE_PARAMS, clearPluginNotes, followPluginNote, roll, useSing } from "./singing.ts";
 import { followSpoken, useSpeech } from "./speech.ts";
 import { useStore } from "./store.ts";
+import { TRAITS, traitOf } from "./body.ts";
 
 /** Scalars at the head of a `/poll` response: POLL_HEADER in crates/chimera-plugin/src/bridge.rs. */
 const POLL_HEADER = 27;
@@ -89,8 +90,10 @@ function adopt(s: Snapshot): void {
     artic.ttY = tip.y;
   }
   const { mic, ...beat } = s.settings.beat;
-  // the throat is a host parameter (a project from before it has it in its settings, migrated on load)
-  const body = { ...s.settings.body, throat: typeof s.params.throat === "number" ? s.params.throat : (s.settings.body.throat ?? 0) };
+  // the voice traits are host parameters (a project from before the throat was one has it in its
+  // settings, migrated on load)
+  const body: BodyMix = { ...s.settings.body };
+  for (const t of TRAITS) if (typeof s.params[t.id] === "number") body[t.id] = s.params[t.id];
   useStore.setState({ started: true, mode: s.settings.mode, body, source, artic, tipFree: s.settings.tipFree, volume: dbToVolume(s.params.gain), hold: false, heldNotes: [], mic, beat: { ...beat, playing: false, following: false, hostBpm: 0 } });
   const envelope = Object.fromEntries(Object.entries(ENVELOPE_PARAMS).map(([key, id]) => [key, s.params[id]]));
   useSing.setState({ lyrics: s.settings.lyrics, lang: s.settings.lang ?? "en", syllables: s.syllables, cursor: s.cursor, vibrato: s.params.vibrato, live: !!s.params.live, legato: s.params.legato, ...envelope, envStyles: ENV_STYLE_PARAMS.map((id) => !!s.params[id]) });
@@ -127,7 +130,9 @@ function followParams(p: Params): void {
   if (source) patch.source = { ...st.source, ...source };
   if (artic) patch.artic = { ...st.artic, ...artic };
   if (!gestureOpen("gain") && volume !== st.volume) patch.volume = volume;
-  if (!gestureOpen("throat") && typeof p.throat === "number" && p.throat !== (st.body.throat ?? 0)) patch.body = { ...st.body, throat: p.throat };
+  for (const t of TRAITS) {
+    if (!gestureOpen(t.id) && typeof p[t.id] === "number" && p[t.id] !== traitOf(patch.body ?? st.body, t.id)) patch.body = { ...(patch.body ?? st.body), [t.id]: p[t.id] };
+  }
   if (Object.keys(patch).length) useStore.setState(patch);
   if (!gestureOpen("vibrato") && p.vibrato !== useSing.getState().vibrato) useSing.setState({ vibrato: p.vibrato });
   if (!gestureOpen("live") && !!p.live !== useSing.getState().live) useSing.setState({ live: !!p.live });

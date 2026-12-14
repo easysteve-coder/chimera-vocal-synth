@@ -10,6 +10,7 @@ import { writeGestures, writeSteps, fromUtf8, utf8, CONTROL_KEYS } from "../wasm
 import { TELE_HEADER, TELE_LABELS, decodeTelemetry, telemetryLength } from "./telemetry.ts";
 import type { ToWorklet, FromWorklet, TelemetryMessage } from "./protocol.ts";
 import type { BodyMix, CreatureTelemetry } from "../wasm/types.ts";
+import { TRAITS } from "../ui/body.ts";
 
 // Minimal AudioWorkletGlobalScope typings
 declare const sampleRate: number;
@@ -26,9 +27,9 @@ const ARTIC_KEYS = CONTROL_KEYS.slice(0, 17);
 const SOURCE_KEYS = ["f0", "glide", "pressure", "breathiness", "tension", "fry", "roughness", "vibratoDepth", "vibratoRate", "drift", "voiced", "brightness", "whisper", "falsetto", "belt", "scream", "chaos", "growl"];
 /** gestures taken from one schedule message */
 const MAX_GESTURES = 4000;
-/** A throat turned past what the playing voice's sections fit is rebuilt this long after the dial
- *  last moved (s), when the voice is quiet: a new voice starts from rest. */
-const THROAT_REST = 0.3;
+/** A throat or tract size turned past what the playing voice was built for is rebuilt this long
+ *  after the dial last moved (s), when the voice is quiet: a new voice starts from rest. */
+const TRAIT_REST = 0.3;
 /** quieter than this (peak of a quantum), a swap to a rebuilt voice isn't heard */
 const SWAP_QUIET = 1e-4;
 
@@ -49,8 +50,8 @@ class ChimeraProcessor extends AudioWorkletProcessor {
   private blocks = 0;
   private load = 0;
   private creature: CreatureInfo | null = null;
-  /** samples since the throat last moved, while a rebuild may be due (null: none) */
-  private throatRest: number | null = null;
+  /** samples since a voice trait last moved, while a rebuild may be due (null: none) */
+  private traitRest: number | null = null;
 
   constructor(options: { processorOptions: { module: WebAssembly.Module } }) {
     super();
@@ -82,7 +83,13 @@ class ChimeraProcessor extends AudioWorkletProcessor {
   }
 
   private body(): BodyMix {
-    return { female: this.x.engine_body_female(this.h), child: this.x.engine_body_child(this.h), throat: this.x.engine_body_throat(this.h) };
+    const b: BodyMix = { female: this.x.engine_body_female(this.h), child: this.x.engine_body_child(this.h), throat: this.x.engine_body_throat(this.h) };
+    // the other traits only when set, so a body without them reads as it always did
+    TRAITS.forEach((t, i) => {
+      const v = this.x.engine_body_trait(this.h, i);
+      if (t.id !== "throat" && v !== 0) b[t.id] = v;
+    });
+    return b;
   }
 
   private postReady(): void {
@@ -112,14 +119,16 @@ class ChimeraProcessor extends AudioWorkletProcessor {
     const x = this.x, h = this.h;
     switch (m.type) {
       case "body":
-        x.engine_set_body(h, m.body.female, m.body.child, m.body.throat ?? 0);
-        this.throatRest = null;
+        this.setBody(m.body);
+        this.traitRest = null;
         this.postReady();
         break;
-      case "throat":
-        x.engine_set_throat(h, m.throat);
-        this.throatRest = 0;
+      case "trait": {
+        const i = TRAITS.findIndex((t) => t.id === m.id);
+        if (i >= 0) x.engine_set_trait(h, i, m.value);
+        this.traitRest = 0;
         break;
+      }
       case "artic": {
         const v = this.values();
         for (const [k, val] of Object.entries(m.values)) {
@@ -210,7 +219,7 @@ class ChimeraProcessor extends AudioWorkletProcessor {
       this.fail(err);
     }
     for (let c = 1; c < out.length; c++) out[c].set(ch0);
-    if (this.throatRest !== null && !this.failed) this.settleThroat(ch0);
+    if (this.traitRest !== null && !this.failed) this.settleTraits(ch0);
     const dt = Date.now() - t0;
     const budget = (ch0.length / sampleRate) * 1000;
     this.load += 0.05 * (dt / budget - this.load);
@@ -225,25 +234,30 @@ class ChimeraProcessor extends AudioWorkletProcessor {
     return true;
   }
 
+  /** Build a voice for this body, its traits included (allocates). */
+  private setBody(b: BodyMix): void {
+    this.x.engine_set_body(this.h, b.female, b.child, ...TRAITS.map((t) => b[t.id] ?? 0));
+  }
+
   /**
-   * Once the throat has rested, rebuild the voice for it if its sections no longer fit (shorter
-   * than they allow, or longer than they resolve), and only while nothing sounds. Allocates, as a
-   * body switch does; the dial's moves before it allocated nothing.
+   * Once the voice traits have rested, rebuild the voice for them if it no longer fits (the
+   * throat's sections shorter than they allow or longer than they resolve, or another tract
+   * size), and only while nothing sounds. Allocates, as a body switch does; the dials' moves
+   * before it allocated nothing.
    */
-  private settleThroat(out: Float32Array): void {
+  private settleTraits(out: Float32Array): void {
     const x = this.x, h = this.h;
-    this.throatRest! += out.length;
-    if (this.throatRest! < THROAT_REST * sampleRate || this.creature) return;
+    this.traitRest! += out.length;
+    if (this.traitRest! < TRAIT_REST * sampleRate || this.creature) return;
     if (!x.engine_wants_rebuild(h)) {
-      this.throatRest = null;
+      this.traitRest = null;
       return;
     }
     let peak = 0;
     for (let i = 0; i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]));
     if (!x.engine_resting(h) || peak > SWAP_QUIET) return;
-    const b = this.body();
-    x.engine_set_body(h, b.female, b.child, b.throat ?? 0);
-    this.throatRest = null;
+    this.setBody(this.body());
+    this.traitRest = null;
     this.postReady();
   }
 

@@ -53,6 +53,15 @@ export interface BodyMix {
   child: number;
   /** the pharynx's extra length (cm; + = a lower-set larynx), as the engine's BodyMix::throat; 0 if left out */
   throat?: number;
+  // the person's other voice traits (`VoiceTrait`, `TRAITS` in src/ui/body.ts): 0 or left out is the body's own
+  /** the whole vocal tract larger or smaller (%) */
+  size?: number;
+  /** the vibrating vocal folds longer or shorter (%) */
+  folds?: number;
+  /** the folds apart for more (+) or less of each cycle (points of open quotient) */
+  open?: number;
+  /** the soft palate's leak into the nose at rest (cm²) */
+  nasal?: number;
 }
 
 export interface HumanBody {

@@ -5,6 +5,7 @@ import type { Segment, PlannedSegment } from "../wasm/types.ts";
 import type { Gesture } from "../wasm/types.ts";
 import type { CreatureTelemetry } from "../wasm/types.ts";
 import type { BeatStep, BodyMix } from "../wasm/types.ts";
+import type { TraitId } from "../ui/body.ts";
 
 export interface PhraseMsg {
   segments: Segment[];
@@ -16,8 +17,9 @@ export type BodyName = "male" | "female" | "child";
 
 export type ToWorklet =
   | { type: "body"; body: BodyMix }
-  /** turn the throat (cm) in the voice that is playing, without a new voice (`Engine::set_throat`) */
-  | { type: "throat"; throat: number }
+  /** turn a voice trait (the throat, cm; the tract's size, …) in the voice that is playing, without a
+   *  new voice (`Engine::set_trait`) */
+  | { type: "trait"; id: TraitId; value: number }
   | { type: "artic"; values: Partial<HumanArtic>; tipFree?: boolean }
   | { type: "source"; values: Partial<VoiceSource> }
   | { type: "gate"; level: number }

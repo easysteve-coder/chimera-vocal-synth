@@ -60,7 +60,7 @@ describe("worklet ordering", () => {
     const nPh = x.engine_n_ph(h), before = readies();
     send({ type: "gate", level: 1 });
     for (let i = 0; i < 40; i++) block();
-    send({ type: "throat", throat: 6 });
+    send({ type: "trait", id: "throat", value: 6 });
     for (let i = 0; i < 200; i++) block(); // 0.53 s, breathing
     expect(body()).toEqual({ ...MALE, throat: 6 });
     expect(readies()).toBe(before);
@@ -72,6 +72,28 @@ describe("worklet ordering", () => {
     expect(x.engine_n_ph(h)).toBeGreaterThan(nPh);
     expect(x.engine_wants_rebuild(h)).toBe(0);
     expect(posted.filter((m) => m.type === "ready").at(-1)?.body).toEqual({ ...MALE, throat: 6 });
+    // the other traits: the folds turn live and need no new voice; a new size does, once quiet,
+    // and the rebuilt voice (and its "ready") carries every trait
+    const trait = (i: number) => x.engine_body_trait(h, i);
+    send({ type: "gate", level: 1 });
+    send({ type: "trait", id: "folds", value: 25 });
+    for (let i = 0; i < 200; i++) block();
+    expect(trait(2)).toBe(25);
+    expect(x.engine_wants_rebuild(h)).toBe(0);
+    send({ type: "trait", id: "size", value: -8 });
+    send({ type: "trait", id: "nasal", value: 0.12 });
+    for (let i = 0; i < 200; i++) block();
+    expect([trait(1), trait(4)]).toEqual([-8, 0.12]);
+    expect(x.engine_wants_rebuild(h)).toBe(1);
+    const before2 = readies();
+    send({ type: "gate", level: 0 });
+    for (let i = 0; i < 1500 && readies() === before2; i++) block();
+    expect(readies()).toBe(before2 + 1);
+    expect(x.engine_wants_rebuild(h)).toBe(0);
+    expect(posted.filter((m) => m.type === "ready").at(-1)?.body).toEqual({ ...MALE, throat: 6, size: -8, folds: 25, nasal: 0.12 });
+    // a body sent with its traits builds them in; out of range is clamped
+    send({ type: "body", body: { ...MALE, open: 99 } });
+    expect([trait(0), trait(3)]).toEqual([0, 20]);
 
     // three full-size schedules, then a stop: the stop comes after all three
     const big = Array.from({ length: 4000 }, (_, i) => ({ ...breath, t0: 1 + i * 1e-3, t1: 1.5 + i * 1e-3, label: `g${i}` }));

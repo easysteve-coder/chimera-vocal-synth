@@ -9,7 +9,7 @@ import { Stroboscope } from "./components/Stroboscope.tsx";
 import { SpectrumView } from "./components/SpectrumView.tsx";
 import { VowelMap } from "./components/VowelMap.tsx";
 import { VoiceControls } from "./components/VoiceControls.tsx";
-import { ThroatControl } from "./components/ThroatControl.tsx";
+import { VoiceWorkshop } from "./components/VoiceWorkshop.tsx";
 import { Keys, MidiButton } from "./components/Keys.tsx";
 import { ActionBar, PrimaryButton } from "./components/ActionBar.tsx";
 import { Segmented, Toggle } from "./components/Controls.tsx";
@@ -193,7 +193,7 @@ function PartToggles() {
   );
 }
 
-/** The body, in the head's header: three presets and the triangle between them. */
+/** The body, in the head's header: three presets, the triangle between them, and the voice's traits. */
 function BodyControl() {
   const body = useStore((s) => s.body);
   const setBody = useStore((s) => s.setBody);
@@ -210,7 +210,7 @@ function BodyControl() {
         ]}
       />
       <BodyPad />
-      <ThroatControl />
+      <VoiceWorkshop />
     </div>
   );
 }

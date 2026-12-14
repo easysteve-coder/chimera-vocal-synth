@@ -1143,13 +1143,92 @@ body {
   filter: drop-shadow(0 0 3px rgba(79, 182, 242, 0.9));
 }
 
-/* the throat's length beyond the body's own: a small dial beside the body pad (Encoder) */
-.throat-control {
+/* the voice workshop: the person's traits (throat, tract size, folds, open phase, nasal leak) as
+   small dials on a row of their own under the body's presets and pad (Encoder) */
+.body-control {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.voice-workshop {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+}
+
+.workshop-head {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px 14px;
+}
+
+.workshop-toggle {
+  font: inherit;
+  font-size: 13px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--label);
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 5px 11px;
+  cursor: pointer;
+}
+
+.workshop-toggle:hover,
+.workshop-toggle.changed {
+  color: var(--ink);
+}
+
+.workshop-toggle.on {
+  color: var(--ink);
+  border-color: var(--blue);
+}
+
+.workshop-readout {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--label);
+  white-space: nowrap;
+}
+
+.workshop-reset {
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--label);
+  background: transparent;
+  border: 1px solid var(--blue-mid);
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.workshop-reset:hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--blue);
+}
+
+.workshop-reset:disabled {
+  cursor: default;
+  border-color: transparent;
+}
+
+.workshop-dials {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.trait-control {
   display: flex;
   align-items: center;
 }
 
-.throat-dial {
+.trait-dial {
   grid-template-columns: auto auto;
   grid-template-areas: "dial label" "dial readout" "dial warning";
   justify-items: start;
@@ -1157,30 +1236,30 @@ body {
   row-gap: 0;
 }
 
-.throat-dial .enc-label {
+.trait-dial .enc-label {
   grid-area: label;
   font-size: 11px;
 }
 
-.throat-dial .enc-dial {
+.trait-dial .enc-dial {
   grid-area: dial;
   width: 40px;
 }
 
-.throat-dial .enc-readout {
+.trait-dial .enc-readout {
   grid-area: readout;
   justify-content: flex-start;
 }
 
-.throat-dial .enc-value {
+.trait-dial .enc-value {
   font-size: 15px;
 }
 
-.throat-dial .enc-unit {
+.trait-dial .enc-unit {
   font-size: 11px;
 }
 
-/* stretches of a scale outside what is real (an experimental throat) */
+/* stretches of a scale outside what is real (an experimental throat or other voice trait) */
 .enc-zone {
   fill: none;
   stroke: var(--red);
@@ -3328,8 +3407,8 @@ html[data-theme="plate"] body {
 .theme-plate .enc-hub { fill: #4a4139; }
 .theme-plate .enc-zone { stroke: var(--red); stroke-width: 3; opacity: 0.9; }
 .theme-plate .enc-warning { color: var(--red); font-weight: 700; letter-spacing: 0.12em; }
-/* the throat's small knob: the reading a short glass beside it */
-.theme-plate .throat-dial .enc-readout {
+/* the traits' small knobs: the reading a short glass beside each */
+.theme-plate .trait-dial .enc-readout {
   width: auto;
   margin-top: 1px;
   padding: 2px 6px 1px;

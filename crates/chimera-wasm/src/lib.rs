@@ -34,7 +34,7 @@
 
 pub mod api;
 
-use chimera::anatomy::human::{ArticPatch, BodyMix, N_ARTIC};
+use chimera::anatomy::human::{ArticPatch, BodyMix, N_ARTIC, VoiceTrait};
 use chimera::control::score::{Gesture, Label, N_CONTROL, Targets};
 use chimera::engine::{Engine, MAX_SCHEDULE};
 use chimera::phonetics::beatbox::{BeatStep, MAX_BEAT_STEPS};
@@ -274,16 +274,19 @@ pub unsafe extern "C" fn engine_set_gate(h: *mut Handle, level: f64) {
     handle!(h).engine.set_gate(level);
 }
 
-/// Switch body: `female` 0 (male) … 1 (female), `child` 0 (adult) … 1 (child), `throat` the
-/// pharynx's extra length in cm (0 as calibrated; NaN, as a caller that leaves it out sends, is 0);
-/// see `BodyMix`. Allocates. The new voice's node counts can be read with `engine_n_ph`/`engine_n_or`.
+/// Switch body: `female` 0 (male) … 1 (female), `child` 0 (adult) … 1 (child), and the person's
+/// voice traits in `VoiceTrait` order: `throat` the pharynx's extra length in cm, `size` %,
+/// `folds` %, `open` points, `nasal` cm² (each 0 as calibrated, clamped into its range; NaN, as a
+/// caller that leaves it out sends, is 0); see `BodyMix`. Allocates. The new voice's node counts
+/// can be read with `engine_n_ph`/`engine_n_or`.
 ///
 /// # Safety
 /// `h` must be a live handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn engine_set_body(h: *mut Handle, female: f64, child: f64, throat: f64) {
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn engine_set_body(h: *mut Handle, female: f64, child: f64, throat: f64, size: f64, folds: f64, open: f64, nasal: f64) {
     let h = handle!(h);
-    h.engine.set_body(BodyMix::with_throat(female, child, throat));
+    h.engine.set_body(BodyMix { female, child, throat, size, folds, open, nasal }.clamped());
     h.engine.telemetry(&mut h.tele); // resize the telemetry buffers for the new voice
 }
 
@@ -298,8 +301,30 @@ pub unsafe extern "C" fn engine_set_throat(h: *mut Handle, throat: f64) {
     handle!(h).engine.set_throat(throat);
 }
 
-/// 1 if a voice built for the current body (throat included) would have other sections
-/// (`Engine::wants_rebuild`), else 0.
+/// Set voice trait `index` (`VoiceTrait` order: throat, size, folds, open, nasal; clamped into its
+/// range) in the voice that is playing: no new voice, no allocation (`Engine::set_trait`). A caller
+/// rebuilds as for the throat (`engine_set_throat`). An index past the traits does nothing.
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_set_trait(h: *mut Handle, index: u32, value: f64) {
+    if let Some(&t) = VoiceTrait::ALL.get(index as usize) {
+        handle!(h).engine.set_trait(t, value);
+    }
+}
+
+/// Voice trait `index` of the current body (`engine_set_trait`'s order; 0 past the traits).
+///
+/// # Safety
+/// `h` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn engine_body_trait(h: *mut Handle, index: u32) -> f64 {
+    VoiceTrait::ALL.get(index as usize).map_or(0.0, |&t| handle!(h).engine.info().body.get(t))
+}
+
+/// 1 if a voice built for the current body (its traits included) would differ from the playing
+/// one beyond what the live traits move (`Engine::wants_rebuild`), else 0.
 ///
 /// # Safety
 /// `h` must be a live handle.

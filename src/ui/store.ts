@@ -3,7 +3,7 @@ import { engine } from "../audio/AudioEngine.ts";
 import { inPlugin } from "../audio/pluginBridge.ts";
 import { DEFAULT_SOURCE, type VoiceSource } from "../wasm/engine.ts";
 import { NEUTRAL, restTip, type HumanArtic } from "../wasm/engine.ts";
-import { defaultF0, PRESETS, sameBody, type BodyMix } from "./body.ts";
+import { defaultF0, PRESETS, plainBody, sameBody, traitOf, TRAITS, type BodyMix, type TraitId } from "./body.ts";
 import { creatureById } from "../wasm/engine.ts";
 import type { ParamDef } from "../wasm/types.ts";
 import { BEAT_PRESETS, BASS_NOTE, beatReady, parseBeat, type BeatStep } from "../wasm/engine.ts";
@@ -41,6 +41,8 @@ export interface ViewOptions {
   surfaces?: boolean;
   /** the surfaces cut open down the middle, the near half taken away, so the midline shows */
   cut?: boolean;
+  /** the voice workshop (the person's traits under the body pad) is open */
+  workshop?: boolean;
 }
 
 /** The parts of the 3D head that can be left out. */
@@ -111,8 +113,10 @@ interface State {
   setBody: (b: BodyMix) => void;
   /** show this body without rebuilding the voice yet (a drag in progress; setBody commits it) */
   previewBody: (b: BodyMix) => void;
-  /** turn the throat (cm) in the voice that is playing: no new voice, the note goes on */
-  setThroat: (cm: number) => void;
+  /** turn a voice trait (the throat in cm, …) in the voice that is playing: no new voice, the note goes on */
+  setTrait: (id: TraitId, value: number) => void;
+  /** every voice trait back to the body's own, in the playing voice */
+  resetTraits: () => void;
   setSource: (v: Partial<VoiceSource>) => void;
   setArtic: (v: Partial<HumanArtic>, tipFree?: boolean) => void;
   setVolume: (v: number) => void;
@@ -369,9 +373,14 @@ export const useStore = create<State>((set, get) => ({
     engine.setBody(b);
   },
   previewBody: (b) => set({ body: b }),
-  setThroat: (cm) => {
-    set((s) => ({ body: { ...s.body, throat: cm } }));
-    engine.setThroat(cm);
+  setTrait: (id, value) => {
+    set((s) => ({ body: { ...s.body, [id]: value } }));
+    engine.setTrait(id, value);
+  },
+  resetTraits: () => {
+    const b = get().body;
+    for (const t of TRAITS) if (traitOf(b, t.id) !== 0) engine.setTrait(t.id, 0);
+    set({ body: { ...plainBody(b), throat: 0 } });
   },
   setSource: (v) => {
     set((s) => ({ source: { ...s.source, ...v } }));
