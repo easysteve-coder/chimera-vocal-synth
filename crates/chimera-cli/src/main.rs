@@ -10,7 +10,8 @@ mod js;
 mod render;
 mod wav;
 
-use chimera::anatomy::human::{BodyMix, HumanBody};
+use chimera::anatomy::human::{BodyMix, HumanBody, VoiceTrait};
+use std::sync::OnceLock;
 use chimera::phonetics::syllables::Lang;
 use std::process::ExitCode;
 
@@ -41,6 +42,13 @@ usage: chimera <command> [args] [--float]
   calibrate consonants [--out file]
 
 Output names are stems (<out>.wav). --float writes 32-bit float WAVs instead of 16-bit PCM.
+--trait <id>=<value> (repeatable) sets a voice trait of the body, as the app's VOICE dials do;
+CHIMERA_<ID>=<value> does the same (the flag wins). 0 is the body's own:
+  throat  cm   pharynx longer (+) or shorter   (person -1.5..3,  at most -3..8)
+  size    %    whole vocal tract scaled         (person -10..10,  at most -25..30)
+  folds   %    vibrating vocal folds' length    (person -20..20,  at most -50..60)
+  open    pt   open quotient's offset           (person -8..10,   at most -20..20)
+  nasal   cm²  velum's leak into the nose       (person 0..0.2,   at most 0..0.6)
 Calibration writes the tables the engine embeds, in crates/chimera/src/phonetics/.";
 
 /// The output rate of every render.
@@ -63,28 +71,45 @@ impl Ctx {
     }
 }
 
-/// The body for a name (`male`, `female`, `child`).
-///
-/// `CHIMERA_THROAT=<cm>` lengthens its pharynx as the app's Throat dial does (`BodyMix::throat`:
-/// -3..8 cm, clamped; past `BodyMix::THROAT_REALISTIC`, -1.5..3, it is experimental).
+/// The body for a name (`male`, `female`, `child`), with the voice traits of [`body_mix`].
 pub fn body(name: &str) -> Result<HumanBody, String> {
     Ok(body_mix(name)?.body())
 }
 
+/// The `--trait <id>=<value>` flags, once parsed (`run`).
+static TRAIT_FLAGS: OnceLock<Vec<(VoiceTrait, f64)>> = OnceLock::new();
+
+/// A trait's value from `id=value` text.
+fn parse_trait(text: &str) -> Result<(VoiceTrait, f64), String> {
+    let ids = || VoiceTrait::ALL.map(|t| t.spec().id).join(", ");
+    let (id, value) = text.split_once('=').ok_or_else(|| format!("--trait {text:?}: want <id>=<value>, id one of {}", ids()))?;
+    let t = VoiceTrait::from_id(id.trim()).ok_or_else(|| format!("--trait {id:?}: no such trait; have {}", ids()))?;
+    let x = value.trim().parse::<f64>().map_err(|_| format!("--trait {id}={value:?} is not a number of {}", t.spec().unit))?;
+    Ok((t, x))
+}
+
 /// The app's body mix for a body preset (female 0..1, child 0..1), as `src/ui/body.ts` PRESETS,
-/// with the throat from `CHIMERA_THROAT` (cm, 0 when unset).
+/// with the voice traits (`BodyMix::with`, clamped into their ranges; 0 when unset): each from
+/// `CHIMERA_<ID>` (`CHIMERA_THROAT=1.2`, `CHIMERA_SIZE=-5`), then from the `--trait` flags.
 pub fn body_mix(name: &str) -> Result<BodyMix, String> {
-    let throat = match std::env::var("CHIMERA_THROAT") {
-        Ok(t) => t.parse::<f64>().map_err(|_| format!("CHIMERA_THROAT={t:?} is not a number of cm"))?,
-        Err(_) => 0.0,
-    };
     let (f, c) = match name {
         "male" => (0.0, 0.0),
         "female" => (1.0, 0.0),
         "child" => (0.0, 1.0),
         _ => return Err(format!("unknown body {name:?}; have male, female, child")),
     };
-    Ok(BodyMix::with_throat(f, c, throat))
+    let mut b = BodyMix::new(f, c);
+    for t in VoiceTrait::ALL {
+        let var = format!("CHIMERA_{}", t.spec().id.to_uppercase());
+        if let Ok(x) = std::env::var(&var) {
+            let x = x.trim().parse::<f64>().map_err(|_| format!("{var}={x:?} is not a number of {}", t.spec().unit))?;
+            b = b.with(t, x);
+        }
+    }
+    for &(t, x) in TRAIT_FLAGS.get().map_or(&[][..], Vec::as_slice) {
+        b = b.with(t, x);
+    }
+    Ok(b)
 }
 
 /// `<out>.wav` for an output stem (a trailing `.wav` is accepted too).
@@ -105,6 +130,11 @@ pub fn arg<'a>(a: &'a [String], i: usize, default: &'a str) -> &'a str {
 fn run(args: Vec<String>) -> Result<(), String> {
     let float = args.iter().any(|a| a == "--float");
     let args: Vec<String> = args.into_iter().filter(|a| a != "--float").collect();
+    let (args, traits) = trait_flags(args)?;
+    if !traits.is_empty() && args.first().is_some_and(|a| a == "calibrate") {
+        return Err("calibrate fits the bodies' own tables: --trait doesn't apply".to_string());
+    }
+    let _ = TRAIT_FLAGS.set(traits);
     let ctx = Ctx { float };
     let cmd: Vec<&str> = args.iter().take(2).map(String::as_str).collect();
     match cmd.as_slice() {
@@ -147,6 +177,23 @@ fn run(args: Vec<String>) -> Result<(), String> {
         }
         _ => Err(USAGE.to_string()),
     }
+}
+
+/// The arguments without the `--trait <id>=<value>` flags, and those flags' traits.
+fn trait_flags(args: Vec<String>) -> Result<(Vec<String>, Vec<(VoiceTrait, f64)>), String> {
+    let (mut rest, mut traits) = (Vec::new(), Vec::new());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--trait" {
+            let v = it.next().ok_or("--trait wants <id>=<value>")?;
+            traits.push(parse_trait(&v)?);
+        } else if let Some(v) = a.strip_prefix("--trait=") {
+            traits.push(parse_trait(v)?);
+        } else {
+            rest.push(a);
+        }
+    }
+    Ok((rest, traits))
 }
 
 fn main() -> ExitCode {

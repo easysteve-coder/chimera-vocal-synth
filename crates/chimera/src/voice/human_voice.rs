@@ -96,8 +96,9 @@ fn effort_at(pressure: f64) -> f64 {
 /// The false folds in a scream: how far their swing reaches the gap (0 → full, over this span of
 /// the dial), and how strongly the glottal pulse pumps them (0.92 locks them at half the rate at
 /// any pitch; reached at half the dial). Set by measurement (tests/voice_styles.rs).
-/// How long a live throat change takes to settle (s, the one-pole's time constant): a dial
-/// turned while a note sounds slides the formants rather than stepping them (a step clicks).
+/// How long a live throat or other voice-trait change takes to settle (s, the one-pole's time
+/// constant): a dial turned while a note sounds slides the formants rather than stepping them (a
+/// step clicks).
 pub const PHARYNX_GLIDE: f64 = 0.03;
 const VF_DEPTH: (f64, f64) = (0.1, 0.6);
 const VF_PUMP: f64 = 0.92;
@@ -435,10 +436,10 @@ pub struct HumanVoice {
     pub max_penetration: f64,
     /// pitch bend (ratio), on top of whatever sets the pitch
     pub bend: f64,
-    /// the pharynx factor a live throat change glides to (`set_pharynx`), and the glide's
+    /// the body a live trait change glides to (`set_body_live`, `set_pharynx`), and the glide's
     /// one-pole coefficient per control step
-    ph_target: f64,
-    ph_coef: f64,
+    live_target: HumanBody,
+    live_coef: f64,
     /// smoothed pitch bend ratio
     pub(crate) bend_sm: f64,
     /// pitch glide time constant while a score controls pitch (s), floored at [`SCORE_GLIDE`]
@@ -530,8 +531,8 @@ impl HumanVoice {
             lim_release: exp(-1.0 / (0.2 * fs_out)),
             max_penetration: 0.1,
             bend: 1.0,
-            ph_target: body.pharynx,
-            ph_coef: 1.0 - exp(-(64.0 / fs_out) / PHARYNX_GLIDE),
+            live_target: body,
+            live_coef: 1.0 - exp(-(64.0 / fs_out) / PHARYNX_GLIDE),
             bend_sm: 1.0,
             score_glide: SCORE_GLIDE,
             bend_glide: None,
@@ -691,17 +692,44 @@ impl HumanVoice {
     /// shorter than its nodes allow is stretched (`HumanAirway::commit`), so it stays stable, and
     /// [`HumanVoice::pharynx_nodes`] tells whether a voice built for it would differ.
     pub fn set_pharynx(&mut self, pharynx: f64) {
-        self.ph_target = pharynx;
+        self.live_target.pharynx = pharynx;
     }
 
     /// The pharynx factor the voice is gliding to.
     pub fn pharynx_target(&self) -> f64 {
-        self.ph_target
+        self.live_target.pharynx
     }
 
     /// Whether the pharynx has reached its target.
     pub fn pharynx_settled(&self) -> bool {
-        self.airway.body.pharynx == self.ph_target
+        self.airway.body.pharynx == self.live_target.pharynx
+    }
+
+    /// Glide to a body's voice traits (`BodyMix::body`: its size and pharynx, its folds' length
+    /// and open phase, its velum's leak) without a new network, as [`HumanVoice::set_pharynx`]
+    /// does the pharynx. Its tongue and lips are the built voice's. What the network was built
+    /// with (the trachea, the nasal tube, the output level's match to the body's size) follows
+    /// only in a rebuilt voice: [`HumanVoice::built_for`]. Allocates nothing.
+    pub fn set_body_live(&mut self, body: HumanBody) {
+        self.live_target = body;
+    }
+
+    /// The body the voice is gliding to.
+    pub fn body_target(&self) -> HumanBody {
+        self.live_target
+    }
+
+    /// Whether every live trait has reached its target.
+    pub fn body_settled(&self) -> bool {
+        let (a, b) = (self.airway.body, self.live_target);
+        a.pharynx == b.pharynx && a.scale == b.scale && a.fold_length == b.fold_length && a.open_phase == b.open_phase && a.velum_leak == b.velum_leak
+    }
+
+    /// Whether a voice built for this body would differ from this one beyond what the live traits
+    /// move: other pharynx sections, or another size (the trachea, the nasal tube and the ports
+    /// were built for this one's).
+    pub fn built_for(&self, body: HumanBody) -> bool {
+        self.pharynx_nodes(body) == self.airway.n_ph && body.scale == self.airway.built.scale
     }
 
     /// The pharynx's node count a voice built for this body would have at this voice's rate.
@@ -850,6 +878,31 @@ impl HumanVoice {
         }
     }
 
+    /// One control step of the live traits' glide (`set_body_live`).
+    fn glide_body(&mut self) {
+        let (now, to, c) = (self.airway.body, self.live_target, self.live_coef);
+        // the last bit (a thousandth of the pharynx factor, under 0.1 mm; a ten-thousandth of the
+        // others) in one step, so the glide ends
+        let glide = |a: f64, b: f64, last: f64| {
+            let n = a + (b - a) * c;
+            if (b - n).abs() < last { b } else { n }
+        };
+        let next = HumanBody {
+            pharynx: glide(now.pharynx, to.pharynx, 1e-3),
+            scale: glide(now.scale, to.scale, 1e-4),
+            fold_length: glide(now.fold_length, to.fold_length, 1e-4),
+            open_phase: glide(now.open_phase, to.open_phase, 1e-4),
+            velum_leak: glide(now.velum_leak, to.velum_leak, 1e-4),
+            ..now
+        };
+        self.airway.set_live(next);
+        if (next.scale, next.fold_length, next.open_phase) != (now.scale, now.fold_length, now.open_phase) {
+            // the folds' pulse: its peak opening and the time it stays open (`apply_source`)
+            self.tm_params.length = 1.4 * next.fold_length * next.scale;
+            self.apply_source();
+        }
+    }
+
     /// Control-rate update: articulator dynamics, geometry → areas, breath, pitch.
     fn control(&mut self) {
         let dt = self.ctrl_every as f64 / self.fs;
@@ -898,11 +951,8 @@ impl HumanVoice {
         self.airway.ae_rim = self.ae_rim_now;
         self.tune_folds(dt);
         // contact constraint on the frame computed anyway; re-apply only if a correction was made
-        let ph = self.airway.body.pharynx;
-        if ph != self.ph_target {
-            let next = ph + (self.ph_target - ph) * self.ph_coef;
-            // the last thousandth (under 0.1 mm of pharynx) in one step, so the glide ends
-            self.airway.set_pharynx(if (self.ph_target - next).abs() < 1e-3 { self.ph_target } else { next });
+        if !self.body_settled() {
+            self.glide_body();
         }
         let x = self.styled(self.artic.x);
         self.airway.apply(&x, dt);

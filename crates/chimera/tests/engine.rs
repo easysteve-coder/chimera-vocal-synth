@@ -195,6 +195,50 @@ fn the_voice_holds_at_the_throats_extremes_at_any_rate() {
     }
 }
 
+/// A held "ah" as `held_throat`, for a body with voice traits: built for them, or built for the
+/// plain body and turned to them 0.3 s in.
+fn held_traits(fs: f64, body: BodyMix, live: bool) -> (f64, f64) {
+    let mut e = Engine::new(fs);
+    e.set_body(if live { body.plain() } else { body });
+    e.set_gate(1.0);
+    render_for(&mut e, 0.3);
+    if live {
+        e.set_traits(body);
+    }
+    let out = render_for(&mut e, 1.7);
+    let tail = &out[(0.7 * fs) as usize..];
+    assert!(tail.iter().all(|x| x.is_finite()), "{body:?} at {fs} Hz (live {live}): NaN");
+    let rms = (tail.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / tail.len() as f64).sqrt();
+    (rms, tail.iter().fold(0.0f32, |m, x| m.max(x.abs())) as f64)
+}
+
+#[test]
+fn the_voice_holds_at_the_traits_extremes_at_any_rate() {
+    // Every voice trait at either end of its whole range (experimental included), alone, and all
+    // of them at once at the ends that load the airway most (smallest or largest tract, longest
+    // folds, closed longest, widest leak); built or turned live. Measured (2026-12, 270 renders):
+    // RMS within 0.45-2.11x of the body's own voice, peaks under 0.32, never NaN.
+    use chimera::anatomy::human::VoiceTrait;
+    let all = |b: BodyMix, size: f64| b.with(VoiceTrait::Size, size).with(VoiceTrait::Folds, 60.0).with(VoiceTrait::Open, -20.0).with(VoiceTrait::Nasal, 0.6).with(VoiceTrait::Throat, if size < 0.0 { -3.0 } else { 8.0 });
+    for (f, c) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+        let plain = BodyMix::new(f, c);
+        for fs in [8000.0, 16000.0, 22050.0, 32000.0, 48000.0] {
+            let (reference, _) = held_traits(fs, plain, false);
+            let mut bodies: Vec<BodyMix> = VoiceTrait::ALL.iter().filter(|&&t| t != VoiceTrait::Throat).flat_map(|&t| [plain.with(t, t.spec().range.0), plain.with(t, t.spec().range.1)]).collect();
+            bodies.extend([all(plain, -25.0), all(plain, 30.0)]);
+            for body in bodies {
+                if body == plain {
+                    continue;
+                }
+                for live in [false, true] {
+                    let (rms, peak) = held_traits(fs, body, live);
+                    assert!(rms > 0.3 * reference && rms < 3.0 * reference && peak < 0.6, "{body:?} at {fs} Hz (live {live}): RMS {rms:.3} of {reference:.3}, peak {peak:.2}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn an_extreme_pose_does_not_squeal_with_the_voice_off() {
     // Issue #50: lips back, tongue low, larynx up, soft palate down. The low tongue moved the

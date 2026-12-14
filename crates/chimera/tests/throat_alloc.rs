@@ -1,5 +1,6 @@
-//! A throat dial is turned on the audio thread: once warm, `Engine::set_throat` and rendering
-//! through the pharynx's glide must not allocate (nor asking whether a rebuild is wanted).
+//! A throat dial (or any voice trait) is turned on the audio thread: once warm, `Engine::set_throat`
+//! and `Engine::set_trait`, and rendering through their glide, must not allocate (nor asking
+//! whether a rebuild is wanted).
 use chimera::anatomy::human::BodyMix;
 use chimera::engine::Engine;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -56,4 +57,29 @@ fn turning_the_throat_allocates_nothing() {
         assert!(block.iter().all(|x| x.is_finite()));
         assert!(wanted > 0);
     }
+}
+
+#[test]
+fn turning_every_voice_trait_allocates_nothing() {
+    use chimera::anatomy::human::VoiceTrait;
+    let mut e = Engine::new(48000.0);
+    e.set_body(BodyMix::new(0.4, 0.3));
+    e.set_gate(1.0);
+    let mut block = [0.0f32; 128];
+    for _ in 0..200 {
+        e.render(&mut block);
+    }
+    let before = allocs();
+    for (k, t) in VoiceTrait::ALL.into_iter().enumerate() {
+        let (lo, hi) = t.spec().range;
+        for i in 0..600 {
+            // each dial swept up and down its whole range, a step per block, the others left set
+            let u = ((i + 37 * k) % 300) as f64 / 300.0;
+            e.set_trait(t, lo + (hi - lo) * if u < 0.5 { 2.0 * u } else { 2.0 - 2.0 * u });
+            let _ = e.wants_rebuild();
+            e.render(&mut block);
+        }
+    }
+    assert_eq!(allocs() - before, 0, "turning the voice traits allocated");
+    assert!(block.iter().all(|x| x.is_finite()));
 }

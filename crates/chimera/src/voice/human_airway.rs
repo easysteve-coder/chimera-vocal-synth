@@ -76,6 +76,8 @@ pub struct HumanAirway {
     pub rad_nose: usize,
     pub n_ph: usize,
     pub n_or: usize,
+    /// the body the network was built for (`body` follows the live traits: `set_live`)
+    pub built: HumanBody,
     pub ph_areas: Vec<f64>,
     pub or_areas: Vec<f64>,
     pub ph_min: Vec<f64>,
@@ -211,6 +213,7 @@ impl HumanAirway {
             rad_nose,
             n_ph,
             n_or,
+            built: body,
             ph_areas: vec![0.0; n_ph],
             or_areas: vec![0.0; n_or],
             ph_min: vec![0.0; n_ph],
@@ -251,6 +254,16 @@ impl HumanAirway {
     pub fn set_pharynx(&mut self, pharynx: f64) {
         self.body.pharynx = pharynx;
         self.tract.set_pharynx(pharynx);
+    }
+
+    /// Take a body's traits without a new network (`HumanVocalTract::set_live`): the pharynx and
+    /// oral tubes follow the tract's new size and pharynx at the next `apply` (stretched where
+    /// their nodes no longer fit, see `commit`), the velum's leak opens its port. What the network
+    /// was built with stays until a rebuild: the trachea, nasal tube, sinus and the ports' sizes
+    /// (`built`). Allocates nothing.
+    pub fn set_live(&mut self, body: HumanBody) {
+        self.tract.set_live(body);
+        self.body = self.tract.body;
     }
 
     /// Internal branch index helpers

@@ -14,7 +14,7 @@
 //! Real time: `compute` writes into a caller's [`HumanFrame`] and keeps every temporary in the
 //! tract's own buffers, so a voice computing a frame per control step allocates nothing once warm.
 
-use super::geom::{Polyline, Vec2, add, arc, bezier2, bezier3, catmull_rom, catmull_rom_into, dist, lerp_v, norm, polar, ray_crossings, ray_polyline, rotate_about, scale, sub, tangent_angle, v};
+use super::geom::{Polyline, Vec2, add, arc, bezier2, bezier3, catmull_rom_into, dist, lerp_v, norm, polar, ray_crossings, ray_polyline, rotate_about, scale, sub, tangent_angle, v};
 use crate::math::{PI, atan2, clamp, cos, hypot, js_max, js_min, lerp, pow, sin, smoothstep, sqrt};
 use serde::{Deserialize, Serialize};
 
@@ -280,15 +280,23 @@ pub struct HumanBody {
     /// loudness (Holmberg et al. 1988, second-hand), about 12 from her 3.5 dB more H1*-H2* (Classen
     /// et al. 1996, by Klatt & Klatt 1990, second-hand). A child's is taken to be a woman's, unsourced.
     pub open_phase: f64,
+    /// the velopharyngeal port's smallest opening (cm², 0 = the soft palate seals): a person whose
+    /// velum doesn't close fully leaks into the nose on every sound (`BodyMix::nasal`)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub velum_leak: f64,
+}
+
+fn is_zero(x: &f64) -> bool {
+    *x == 0.0
 }
 
 /// The shortest pharynx a throat setting makes, as a factor on the template's (`HumanBody::pharynx`;
 /// the child's own is 0.8): an experimental -3 cm would leave a child 1.1 cm of pharynx, factor 0.22.
 pub const PHARYNX_MIN: f64 = 0.45;
 
-pub const BODY_MALE: HumanBody = HumanBody { name: "Adult male", scale: 1.0, pharynx: 1.0, tongue_radius: 2.25, lip_width: 4.6, fold_length: 1.0, open_phase: 0.0 };
-pub const BODY_FEMALE: HumanBody = HumanBody { name: "Adult female", scale: 0.9, pharynx: 0.88, tongue_radius: 2.2, lip_width: 4.4, fold_length: 0.67, open_phase: 0.13 };
-pub const BODY_CHILD: HumanBody = HumanBody { name: "Child", scale: 0.74, pharynx: 0.8, tongue_radius: 2.15, lip_width: 4.0, fold_length: 0.35, open_phase: 0.13 };
+pub const BODY_MALE: HumanBody = HumanBody { name: "Adult male", scale: 1.0, pharynx: 1.0, tongue_radius: 2.25, lip_width: 4.6, fold_length: 1.0, open_phase: 0.0, velum_leak: 0.0 };
+pub const BODY_FEMALE: HumanBody = HumanBody { name: "Adult female", scale: 0.9, pharynx: 0.88, tongue_radius: 2.2, lip_width: 4.4, fold_length: 0.67, open_phase: 0.13, velum_leak: 0.0 };
+pub const BODY_CHILD: HumanBody = HumanBody { name: "Child", scale: 0.74, pharynx: 0.8, tongue_radius: 2.15, lip_width: 4.0, fold_length: 0.35, open_phase: 0.13, velum_leak: 0.0 };
 
 /// The three human bodies by their short names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -324,55 +332,191 @@ impl BodyName {
     }
 }
 
+/// One of a person's voice traits ([`BodyMix`]): measures in which one person differs from the
+/// calibrated body they are blended from. Each is 0 on the body's own anatomy, is continuous over a
+/// documented range, and changes the physical model, never the output: a later fit to a recording
+/// (analysis by synthesis) can set them as numbers. Within [`TraitSpec::realistic`] a person has
+/// it; the rest of [`TraitSpec::range`] is an experiment no person has.
+///
+/// The vowel and consonant targets are calibrated per body and stay valid: they are articulator
+/// positions in the template's frame, which every trait leaves alone. `Size` scales the whole
+/// tract, so a vowel keeps its formants' ratios (its identity) and only shifts them all; the rest
+/// act at the larynx and the velum, not on the vowel's shape. The tongue's radius and the lips'
+/// width are left out for that reason: they reshape the constriction the calibration fitted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum VoiceTrait {
+    /// the pharynx's length beyond the body's own (cm, + = a lower-set larynx): `throat`
+    Throat,
+    /// the whole vocal tract larger or smaller than the body's (%: every length, areas with its
+    /// square; the folds keep their length): `size`
+    Size,
+    /// the vibrating vocal folds longer or shorter than the body's (%): their pulse's peak opening
+    /// grows with them, so more air flows per cycle (louder, stronger low harmonics): `folds`
+    Folds,
+    /// how much more of each cycle the folds spend apart than the body's (points of open
+    /// quotient; − = they close for longer, a firmer, brighter voice): `open`
+    Open,
+    /// the velopharyngeal port's opening at rest (cm²): a soft palate that doesn't seal, so every
+    /// sound is nasalised and stops lose pressure into the nose: `nasal`
+    Nasal,
+}
+
+/// A trait's name, unit and ranges, for hosts, the CLI and the UI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TraitSpec {
+    /// its key in a body's JSON, a host parameter's ID and the CLI's `--trait <id>=<value>`
+    pub id: &'static str,
+    pub name: &'static str,
+    pub unit: &'static str,
+    /// what a person has
+    pub realistic: (f64, f64),
+    /// how far it may be set at all; past `realistic` it is experimental
+    pub range: (f64, f64),
+    /// the step a dial or a host's text moves it by
+    pub step: f64,
+}
+
+impl VoiceTrait {
+    pub const ALL: [VoiceTrait; 5] = [VoiceTrait::Throat, VoiceTrait::Size, VoiceTrait::Folds, VoiceTrait::Open, VoiceTrait::Nasal];
+
+    pub fn spec(self) -> TraitSpec {
+        match self {
+            VoiceTrait::Throat => TraitSpec { id: "throat", name: "Throat Length", unit: "cm", realistic: BodyMix::THROAT_REALISTIC, range: BodyMix::THROAT_RANGE, step: 0.1 },
+            // adult vocal tracts of one sex differ by roughly ±10 % (an estimate from MRI vocal
+            // tract lengths, e.g. Fitch & Giedd 1999); past that is a body no adult has
+            VoiceTrait::Size => TraitSpec { id: "size", name: "Tract Size", unit: "%", realistic: (-10.0, 10.0), range: (-25.0, 30.0), step: 1.0 },
+            // an estimate: membranous folds of one sex differ by about a fifth (the sexes by a
+            // third, `HumanBody::fold_length`)
+            VoiceTrait::Folds => TraitSpec { id: "folds", name: "Fold Length", unit: "%", realistic: (-20.0, 20.0), range: (-50.0, 60.0), step: 1.0 },
+            // an estimate: speakers of one sex differ by some ±10 points, about as much as the
+            // sexes do (13, `HumanBody::open_phase`)
+            VoiceTrait::Open => TraitSpec { id: "open", name: "Open Phase", unit: "pt", realistic: (-8.0, 10.0), range: (-20.0, 20.0), step: 1.0 },
+            // Warren's pressure-flow categories: under 0.05 cm² closes adequately, 0.1-0.2 is
+            // borderline (hypernasal); past 0.2, inadequate (a cleft palate's), counts as experimental
+            VoiceTrait::Nasal => TraitSpec { id: "nasal", name: "Nasal Leak", unit: "cm²", realistic: (0.0, 0.2), range: (0.0, 0.6), step: 0.01 },
+        }
+    }
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn from_id(id: &str) -> Option<VoiceTrait> {
+        Self::ALL.into_iter().find(|t| t.spec().id == id)
+    }
+
+    /// Into the trait's range (non-finite: 0, the body's own).
+    pub fn clamp(self, x: f64) -> f64 {
+        let (lo, hi) = self.spec().range;
+        if x.is_finite() { clamp(x, lo, hi) } else { 0.0 }
+    }
+
+    /// Whether a value lies outside what a person has.
+    pub fn experimental(self, x: f64) -> bool {
+        let (lo, hi) = self.spec().realistic;
+        x < lo - 1e-9 || x > hi + 1e-9
+    }
+}
+
 /// A body anywhere between the three calibrated ones: `female` runs from the adult male (0) to
 /// the adult female (1), `child` from adult (0) to child (1). The child has no female axis, so
 /// the weights are male (1−c)(1−f), female (1−c)·f, child c. Everything body-dependent (the
 /// anatomy, the calibrated phoneme targets, the default pitch) blends with these weights; at a
 /// preset it is exactly that preset.
 ///
+/// The rest are the person's [`VoiceTrait`]s on top of the blend, each 0 on its own anatomy. They
+/// are a person's measures, so they leave the weights (and the default pitch) alone.
+///
 /// `throat` lengthens the pharynx beyond the blend's own (cm in the body, + = a lower-set larynx,
 /// as one person's may sit lower than the calibrated average): the pharynx's stretch of the
-/// template (`pharynx`) grows by it. It is a person's measure, so it leaves the weights alone.
-/// Within [`BodyMix::THROAT_REALISTIC`] it is a human's; the rest of [`BodyMix::THROAT_RANGE`] is
-/// an experiment no person has (the pharynx never shrinks below [`PHARYNX_MIN`] of the template).
+/// template (`pharynx`) grows by it. Within [`BodyMix::THROAT_REALISTIC`] it is a human's; the rest
+/// of [`BodyMix::THROAT_RANGE`] is an experiment no person has (the pharynx never shrinks below
+/// [`PHARYNX_MIN`] of the template).
 ///
-/// Deserializes from a preset name (`"female"`) or `{ "female": f, "child": c, "throat": t }`.
+/// Deserializes from a preset name (`"female"`) or `{ "female": f, "child": c, "throat": t, … }`
+/// (a trait left out is 0); a trait at 0 is left out when serialized, so a body without any reads
+/// as it always did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct BodyMix {
     pub female: f64,
     pub child: f64,
     pub throat: f64,
+    /// [`VoiceTrait::Size`] (%)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub size: f64,
+    /// [`VoiceTrait::Folds`] (%)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub folds: f64,
+    /// [`VoiceTrait::Open`] (points of open quotient)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub open: f64,
+    /// [`VoiceTrait::Nasal`] (cm²)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub nasal: f64,
 }
 
 impl BodyMix {
-    pub const MALE: BodyMix = BodyMix { female: 0.0, child: 0.0, throat: 0.0 };
-    pub const FEMALE: BodyMix = BodyMix { female: 1.0, child: 0.0, throat: 0.0 };
-    pub const CHILD: BodyMix = BodyMix { female: 0.0, child: 1.0, throat: 0.0 };
+    pub const MALE: BodyMix = BodyMix { female: 0.0, child: 0.0, throat: 0.0, size: 0.0, folds: 0.0, open: 0.0, nasal: 0.0 };
+    pub const FEMALE: BodyMix = BodyMix { female: 1.0, ..BodyMix::MALE };
+    pub const CHILD: BodyMix = BodyMix { child: 1.0, ..BodyMix::MALE };
     /// how far a person's throat may differ from the calibrated average (cm; negative shortens it)
     pub const THROAT_REALISTIC: (f64, f64) = (-1.5, 3.0);
     /// how far the throat may be set at all (cm): past `THROAT_REALISTIC` it is experimental
     pub const THROAT_RANGE: (f64, f64) = (-3.0, 8.0);
 
-    /// Clamped to 0..1 (non-finite values count as 0); the throat as calibrated.
+    /// Clamped to 0..1 (non-finite values count as 0); every trait the body's own.
     pub fn new(female: f64, child: f64) -> BodyMix {
         BodyMix::with_throat(female, child, 0.0)
     }
 
-    /// Clamped as `new`, and the throat into `THROAT_RANGE` (non-finite: 0).
+    /// Clamped as `new`, and the throat into `THROAT_RANGE` (non-finite: 0); the other traits 0.
     pub fn with_throat(female: f64, child: f64, throat: f64) -> BodyMix {
         let c = |x: f64| if x.is_finite() { clamp(x, 0.0, 1.0) } else { 0.0 };
-        let t = if throat.is_finite() { clamp(throat, Self::THROAT_RANGE.0, Self::THROAT_RANGE.1) } else { 0.0 };
-        BodyMix { female: c(female), child: c(child), throat: t }
+        BodyMix { female: c(female), child: c(child), throat: VoiceTrait::Throat.clamp(throat), ..BodyMix::MALE }
     }
 
     /// Whether a throat (cm) lies outside what a person has (`THROAT_REALISTIC`).
     pub fn throat_experimental(throat: f64) -> bool {
-        throat < Self::THROAT_REALISTIC.0 - 1e-9 || throat > Self::THROAT_REALISTIC.1 + 1e-9
+        VoiceTrait::Throat.experimental(throat)
     }
 
-    /// This, clamped (`with_throat`).
+    /// A trait's value.
+    pub fn get(self, t: VoiceTrait) -> f64 {
+        match t {
+            VoiceTrait::Throat => self.throat,
+            VoiceTrait::Size => self.size,
+            VoiceTrait::Folds => self.folds,
+            VoiceTrait::Open => self.open,
+            VoiceTrait::Nasal => self.nasal,
+        }
+    }
+
+    /// This with a trait set (clamped into its range).
+    pub fn with(mut self, t: VoiceTrait, x: f64) -> BodyMix {
+        let x = t.clamp(x);
+        match t {
+            VoiceTrait::Throat => self.throat = x,
+            VoiceTrait::Size => self.size = x,
+            VoiceTrait::Folds => self.folds = x,
+            VoiceTrait::Open => self.open = x,
+            VoiceTrait::Nasal => self.nasal = x,
+        }
+        self
+    }
+
+    /// This body with `traits`' traits (its blend kept).
+    pub fn with_traits_of(self, traits: BodyMix) -> BodyMix {
+        VoiceTrait::ALL.iter().fold(self, |b, &t| b.with(t, traits.get(t)))
+    }
+
+    /// The same blend with every trait its own (0).
+    pub fn plain(self) -> BodyMix {
+        BodyMix::new(self.female, self.child)
+    }
+
+    /// This, clamped: the blend into 0..1, each trait into its range.
     pub fn clamped(self) -> BodyMix {
-        BodyMix::with_throat(self.female, self.child, self.throat)
+        BodyMix::new(self.female, self.child).with_traits_of(self)
     }
 
     /// Weights of male, female and child (they sum to 1).
@@ -406,13 +550,30 @@ impl BodyMix {
         self.weights().iter().fold(0.0, |acc, (b, w)| acc + w * f(*b))
     }
 
-    /// The blended anatomy (named after the nearest preset), its pharynx lengthened by the throat.
+    /// The blended anatomy (named after the nearest preset) with the person's traits: its size,
+    /// its folds' length and open phase, its velum's leak and its throat. Each trait at 0 leaves
+    /// the blend's value exactly as it is.
     pub fn body(self) -> HumanBody {
         let mut b = self.blended();
+        let m = self.clamped();
+        if m.size != 0.0 {
+            let f = 1.0 + m.size / 100.0;
+            b.scale *= f;
+            // the folds' vibrating length is `fold_length · scale`: a larger tract keeps its folds
+            b.fold_length /= f;
+        }
+        if m.folds != 0.0 {
+            b.fold_length *= 1.0 + m.folds / 100.0;
+        }
+        if m.open != 0.0 {
+            b.open_phase += m.open / 100.0;
+        }
+        if m.nasal != 0.0 {
+            b.velum_leak = m.nasal;
+        }
         // the template's pharynx spans 7 cm (glottis to y 7) before the body's scale and stretch
-        let t = BodyMix::with_throat(0.0, 0.0, self.throat).throat;
-        if t != 0.0 {
-            b.pharynx = js_max(PHARYNX_MIN, b.pharynx + t / (7.0 * b.scale));
+        if m.throat != 0.0 {
+            b.pharynx = js_max(PHARYNX_MIN, b.pharynx + m.throat / (7.0 * b.scale));
         }
         b
     }
@@ -429,6 +590,7 @@ impl BodyMix {
             lip_width: self.blend(|b| b.body().lip_width),
             fold_length: self.blend(|b| b.body().fold_length),
             open_phase: self.blend(|b| b.body().open_phase),
+            velum_leak: 0.0,
         }
     }
 }
@@ -462,11 +624,19 @@ impl<'de> Deserialize<'de> for BodyMix {
                 child: f64,
                 #[serde(default)]
                 throat: f64,
+                #[serde(default)]
+                size: f64,
+                #[serde(default)]
+                folds: f64,
+                #[serde(default)]
+                open: f64,
+                #[serde(default)]
+                nasal: f64,
             },
         }
         Ok(match Wire::deserialize(d)? {
             Wire::Name(s) => BodyMix::from(s.as_str()),
-            Wire::Mix { female, child, throat } => BodyMix::with_throat(female, child, throat),
+            Wire::Mix { female, child, throat, size, folds, open, nasal } => BodyMix { female, child, throat, size, folds, open, nasal }.clamped(),
         })
     }
 }
@@ -713,17 +883,22 @@ impl HumanVocalTract {
             contact_body_n: v(0.0, -1.0),
             area_law: AreaLaw { pharynx: (2.0, 1.4), oral: (2.6, 1.4), front: (2.0, 1.4), ahead: (1.6, 1.4) },
         };
-        t.place_pharynx();
-        let p = |x: f64, y: f64| t.p(x, y);
-        let pns = p(1.0, 9.75);
-        let palate = catmull_rom(&[p(1.0, 9.6), p(1.8, 9.92), p(2.7, 10.18), p(3.6, 10.3), p(4.4, 10.25), p(5.1, 10.05), p(5.7, 9.72), p(6.15, 9.36), p(6.5, 9.05), p(6.78, 8.7), p(6.98, 8.3), p(7.12, 7.95)], 3);
-        let condyle = p(-2.5, 10.5);
-        let nasal_cavity = catmull_rom(&[pns, p(2.5, 10.8), p(5.0, 11.2), p(7.3, 10.6), p(8.0, 10.1)], 4);
-        t.pns = pns;
-        t.palate = palate;
-        t.condyle = condyle;
-        t.nasal_cavity = nasal_cavity;
+        t.place();
         t
+    }
+
+    /// Every landmark the body's size and pharynx place (allocates nothing once built).
+    fn place(&mut self) {
+        self.place_pharynx();
+        let p = |x: f64, y: f64| self.p(x, y);
+        let pns = p(1.0, 9.75);
+        let palate = [p(1.0, 9.6), p(1.8, 9.92), p(2.7, 10.18), p(3.6, 10.3), p(4.4, 10.25), p(5.1, 10.05), p(5.7, 9.72), p(6.15, 9.36), p(6.5, 9.05), p(6.78, 8.7), p(6.98, 8.3), p(7.12, 7.95)];
+        let condyle = p(-2.5, 10.5);
+        let nasal_cavity = [pns, p(2.5, 10.8), p(5.0, 11.2), p(7.3, 10.6), p(8.0, 10.1)];
+        catmull_rom_into(&palate, 3, &mut self.palate);
+        catmull_rom_into(&nasal_cavity, 4, &mut self.nasal_cavity);
+        self.pns = pns;
+        self.condyle = condyle;
     }
 
     /// The landmarks below the template's y 7, which the pharynx factor stretches: the posterior
@@ -744,6 +919,18 @@ impl HumanVocalTract {
         if pharynx != self.body.pharynx {
             self.body.pharynx = pharynx;
             self.place_pharynx();
+        }
+    }
+
+    /// Take a body's traits in place (a voice trait turned while the voice sounds): its size and
+    /// pharynx re-place the landmarks, the velum's leak is in the next frame. The tongue and lips
+    /// stay the ones the tract was built with. Allocates nothing.
+    pub fn set_live(&mut self, body: HumanBody) {
+        let reshape = body.scale != self.body.scale || body.pharynx != self.body.pharynx;
+        self.body = HumanBody { tongue_radius: self.body.tongue_radius, lip_width: self.body.lip_width, ..body };
+        if reshape {
+            self.k = body.scale;
+            self.place();
         }
     }
 
@@ -1361,7 +1548,9 @@ impl HumanVocalTract {
         f.nasal_cavity.clear();
         f.nasal_cavity.extend_from_slice(&self.nasal_cavity);
         f.glottis = glottis;
-        f.velum_port = js_max(0.0, a.velum) * k * k;
+        let port = js_max(0.0, a.velum) * k * k;
+        // a velum that never seals (`HumanBody::velum_leak`) leaves at least its gap open
+        f.velum_port = if self.body.velum_leak > 0.0 { js_max(port, self.body.velum_leak) } else { port };
         f.tongue_center = b;
         f.tongue_radius = r;
         f.tip = tip;

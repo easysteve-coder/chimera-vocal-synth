@@ -115,6 +115,33 @@ branching (nasal tract, sinuses, piriform fossae, two bronchi, vocal sacs, OEC).
 * The body is continuous (`BodyMix`: a female axis and a child axis): anatomy, calibrated
   phoneme targets and default pitch blend the three calibrated bodies by weight. A body
   change rebuilds the airway (its node counts follow the tract length).
+* On top of the blend, a person's **voice traits** (`VoiceTrait`, fields of `BodyMix`, 0 = the
+  body's own; the app's VOICE dials, the plugin's parameters, `chimera render --trait id=value`).
+  Each is a physical measure in the model, continuous, deterministic and clamped into a documented
+  range; past the realistic part (what a person has) it is marked experimental. They are meant to
+  be fitted to a recording later (analysis by synthesis), so none of them fakes its effect on the
+  output:
+
+  | Trait | Unit | Person | At most | What it changes in the model |
+  |---|---|---|---|---|
+  | `throat` | cm | −1.5..3 | −3..8 | the pharynx's length (a lower/higher larynx): every formant falls as it grows, F2 most |
+  | `size` | % | −10..10 | −25..30 | the body scale of the whole airway (lengths ×, areas ×²): every formant ×1/(1+size), so vowels keep their identity; the vocal folds keep their vibrating length |
+  | `folds` | % | −20..20 | −50..60 | the membranous folds' vibrating length (`HumanBody::fold_length`): the pulse's peak opening, so the flow per cycle (+1.6..1.8 dB at +20 %) |
+  | `open` | points | −8..10 | −20..20 | the open quotient's offset (`HumanBody::open_phase`): + raises H1−H2 (~+3 dB per 10 points) and loses level; − the reverse |
+  | `nasal` | cm² | 0..0.2 | 0..0.6 | the velopharyngeal port's smallest opening (`HumanBody::velum_leak`): every sound nasalised, stops leak into the nose |
+
+  Sources for the ranges: the sex differences the bodies already cite (fold length after Titze
+  1989 and Zhang 2021; open phase after Holmberg et al. 1988), adult vocal tract lengths from MRI
+  (Fitch & Giedd 1999), Warren's velopharyngeal categories (under 0.05 cm² adequate, 0.1-0.2
+  hypernasal); the within-sex spreads are estimates. The calibrated vowel targets stay valid: they
+  are positions in the template frame, which no trait moves (`size` scales the frame as a whole;
+  the rest act at the larynx and the velum). The tongue's radius and the lips' width are not
+  traits: they change the constrictions the calibration fitted, so each value would need its own.
+  The pitch is not a trait either (the folds' length doesn't set it): it stays the note's, so a fit
+  finds it from the recording directly. Every trait turns in the sounding voice (a 30 ms glide,
+  no allocation); a new `size`, or a throat that no longer fits the pharynx's sections, also asks
+  for a rebuild (`Engine::wants_rebuild`), which hosts do once the dials have rested and the
+  voice is quiet: the trachea, the nose and the output level's match follow the size then.
 * Other mammals/reptiles: same topology, species parameters (snout length, palate
   shape, larynx position/descent, nasal length, lip shape, trunk = long nasal tube,
   vocal sac = Helmholtz side branch). Birds: separate topology (syrinx/trachea/OEC/beak,

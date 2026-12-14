@@ -7,10 +7,11 @@
 //! - `render` advances in 128-sample sub-blocks on an absolute sample count. The sequencer ticks at
 //!   each sub-block boundary, so the output does not depend on the host's block size.
 //! - Rendering, gestures, releases, artic/source/gate changes and beat edits allocate nothing once
-//!   warm. A body or creature switch builds a new airway network (it allocates). A throat turned
-//!   (`set_throat`) changes the playing voice's pharynx in place and allocates nothing.
+//!   warm. A body or creature switch builds a new airway network (it allocates). A throat or another
+//!   voice trait turned (`set_throat`, `set_trait`) changes the playing voice in place and
+//!   allocates nothing.
 
-use crate::anatomy::human::{ArticPatch, BodyMix, BodyName};
+use crate::anatomy::human::{ArticPatch, BodyMix, BodyName, VoiceTrait};
 use crate::control::beat_player::BeatPlayer;
 use crate::control::score::{Gesture, GestureScore};
 use crate::creatures::types::CreatureDef;
@@ -163,23 +164,40 @@ impl Engine {
     /// so a dial can turn it while a note sounds. Allocates nothing. A throat far from the one the
     /// voice was built for is simulated on that voice's sections: see [`Engine::wants_rebuild`].
     pub fn set_throat(&mut self, cm: f64) {
-        let body = BodyMix::with_throat(self.body.female, self.body.child, cm);
-        if body.throat == self.body.throat {
+        self.set_trait(VoiceTrait::Throat, cm);
+    }
+
+    /// Set one of the person's voice traits (clamped into its range) in the voice that is playing,
+    /// as [`Engine::set_throat`] does the throat: it glides there over [`PHARYNX_GLIDE`] without a
+    /// new network (`HumanVoice::set_body_live`), so a dial can turn it while a note sounds. The
+    /// pitch stays: it is the same person. Allocates nothing; see [`Engine::wants_rebuild`].
+    ///
+    /// [`PHARYNX_GLIDE`]: crate::voice::human_voice::PHARYNX_GLIDE
+    pub fn set_trait(&mut self, t: VoiceTrait, x: f64) {
+        self.set_traits(self.body.with(t, x));
+    }
+
+    /// Set every voice trait to `traits`' (its blend is ignored: see [`Engine::set_trait`]).
+    pub fn set_traits(&mut self, traits: BodyMix) {
+        let body = self.body.with_traits_of(traits);
+        if body == self.body {
             return;
         }
         self.body = body;
         self.beat.body = body;
-        self.voice.set_pharynx(body.body().pharynx);
+        self.voice.set_body_live(body.body());
         self.stir();
     }
 
-    /// Whether a voice built for the current body (throat included) would have a different
-    /// pharynx: fewer sections (the throat is now shorter than the playing voice's sections allow,
-    /// so it is stretched), or more (it is now longer, simulated more coarsely). A host rebuilds
-    /// then ([`Engine::prepare_voice`] for [`Engine::info`]'s body), once the control has rested
-    /// and the voice is quiet, since a new voice starts from rest. Allocates nothing.
+    /// Whether a voice built for the current body (its traits included) would differ from the
+    /// playing one beyond what the live traits move: a pharynx with other sections (the throat is
+    /// now shorter than the playing voice's sections allow, so it is stretched, or longer, so it
+    /// is simulated more coarsely), or another size (the trachea, nasal tube and ports are the
+    /// built size's, and so is the output level's match). A host rebuilds then
+    /// ([`Engine::prepare_voice`] for [`Engine::info`]'s body), once the control has rested and
+    /// the voice is quiet, since a new voice starts from rest. Allocates nothing.
     pub fn wants_rebuild(&self) -> bool {
-        self.creature.is_none() && self.voice.pharynx_nodes(self.body.body()) != self.voice.airway.n_ph
+        self.creature.is_none() && !self.voice.built_for(self.body.body())
     }
 
     /// Nothing sounds or is on its way: no breath, score, beat or creature, the pitch and the
@@ -364,7 +382,7 @@ impl Engine {
 
     /// Nothing will sound unless something new arrives.
     fn idle(&self) -> bool {
-        self.settle == 0 && self.voice.pitch_settled() && self.voice.pharynx_settled() && self.creature.is_none() && self.gate_level <= 0.0 && !self.beat.playing && !self.beat.following() && self.voice.score.end <= self.voice.clock
+        self.settle == 0 && self.voice.pitch_settled() && self.voice.body_settled() && self.creature.is_none() && self.gate_level <= 0.0 && !self.beat.playing && !self.beat.following() && self.voice.score.end <= self.voice.clock
     }
 
     /// Render `out.len()` samples. Sleeping is decided at sub-block boundaries on the engine's own
