@@ -231,6 +231,44 @@ try {
   });
   check("and the reset is spent", await page.locator(".workshop-reset").isDisabled());
 
+  // ---- LOAD VOICE: a voice file (chimera match's) moves the traits and the source dials as host
+  // parameters, each as a gesture, and sets the body; garbage is refused and changes nothing
+  const near = (a: number | undefined, b: number) => a !== undefined && Math.abs(a - b) < 1e-4;
+  const beforeLoad = await params();
+  await page.locator(".workshop-file").setInputFiles("tests/fixtures/match.voice.json");
+  await until("a loaded voice file moves the traits' host parameters", async () => {
+    const p = await params();
+    return near(p.throat, 0.4) && near(p.size, 3) && near(p.open, -2) && near(p.nasal, 0.03) && near(p.folds, 0);
+  });
+  await until("and the source's dials it has", async () => {
+    const p = await params();
+    return near(p.breathy, 0.21) && near(p.pressed, 0.35) && near(p.rough, 0.04);
+  });
+  await until("each as a gesture the host records", async () => {
+    const g = await (await host("gestures")).text();
+    return ["size", "open", "nasal", "breathy", "pressed", "rough"].every((id) => g.includes(`begin ${id}`) && g.includes(`end ${id}`));
+  });
+  await until("the voice gets the body and its traits", async () => {
+    const t = await tele();
+    return !!t && near(t.body.female, 0.84) && near(t.body.child, 0) && near(t.body.throat, 0.4);
+    // a new body is built on the background thread: slow on a loaded machine
+  }, 30000);
+  const s0 = await state();
+  check("and the project its body and pitch", s0.settings.body.female === 0.84 && s0.settings.f0 === 196.3, s0.settings);
+  check("the panel says what was loaded", (await page.locator(".workshop-status").textContent()) === "Loaded: match.voice.json");
+  check("the dials show it", (await page.getByRole("slider", { name: "Tract size" }).getAttribute("aria-valuetext")) === "+3 %");
+  await page.locator(".voice-workshop").screenshot({ path: `${outDir}/voice-loaded.png` });
+  await page.locator(".workshop-file").setInputFiles({ name: "song.voice.json", mimeType: "application/json", buffer: Buffer.from('{"kind":"chimera-song","body":"child"}') });
+  await until("another kind of file is refused, saying why", async () => (await page.locator(".workshop-status.error").textContent()) === 'song.voice.json: Not a voice file (it is "chimera-song")');
+  check("and changes nothing", (await state()).settings.body.female === 0.84 && near((await params()).size, 3));
+  // SAVE VOICE writes the voice as it is now, in the same format
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator(".workshop-save").click()]);
+  const saved = JSON.parse(readFileSync(await download.path(), "utf8"));
+  check("SAVE VOICE writes it back", download.suggestedFilename() === "match.voice.json" && saved.kind === "chimera-voice" && saved.body.female === 0.84 && saved.body.size === 3 && saved.source.breathiness === 0.21 && saved.plugin.rough === 0.04, saved);
+  for (const id of ["breathy", "pressed", "rough"]) await host("param", `${id}=${beforeLoad[id]}`);
+  await page.locator(".workshop-reset").click();
+  await until("and back to the body's own", async () => (await params()).size === 0 && near((await params()).breathy, beforeLoad.breathy));
+
   // ---- the body
   await page.getByRole("radio", { name: "Female" }).click();
   await until("a body change reaches the voice", async () => (await tele())!.body.female === 1);

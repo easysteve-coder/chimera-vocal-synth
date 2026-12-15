@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { engine } from "../../audio/AudioEngine.ts";
+import { inPlugin } from "../../audio/pluginBridge.ts";
 import { clampTrait, hasTraits, traitExperimental, traitOf, TRAITS, type TraitId, type TraitSpec } from "../body.ts";
 import { useStore } from "../store.ts";
+import { parseVoiceFile, voiceFileJson, voiceFileName } from "../voiceFile.ts";
 import { Encoder } from "./Encoder.tsx";
 
 /** "+1.2", "−5", "±0": signed, at the trait's step */
@@ -85,9 +87,10 @@ function WorkshopPanel() {
         <span className="workshop-readout" aria-live="off">
           {tract === null ? "Tract — cm" : `Tract ${tract.toFixed(1)} cm`}
         </span>
-        <button type="button" className="workshop-reset" disabled={!changed} onClick={resetTraits} title="Every trait back to the body's own">
+        <button type="button" className="workshop-action workshop-reset" disabled={!changed} onClick={resetTraits} title="Every trait back to the body's own">
           Reset to body
         </button>
+        <VoiceFileButtons />
       </div>
       <div className="workshop-dials">
         {TRAITS.map((t) => (
@@ -95,5 +98,71 @@ function WorkshopPanel() {
         ))}
       </div>
     </div>
+  );
+}
+
+/** The last voice loaded or saved: a saved voice keeps its name. */
+let voiceName = "voice";
+
+/**
+ * LOAD VOICE and SAVE VOICE: a `<name>.voice.json` as `chimera match` writes it (docs/matching.md).
+ * Loading sets the body blend, the traits and the source settings the file has at once (in the
+ * plugin the traits and the source dials move as host parameters, each as a gesture). Both are the
+ * page's own file input and download, which the plugin's webview shows as the system's open panel
+ * and saves in the Downloads folder (docs/plugin.md).
+ */
+function VoiceFileButtons() {
+  const input = useRef<HTMLInputElement>(null);
+  const [status, setStatus] = useState<{ text: string; error: boolean } | null>(null);
+  const loadVoice = useStore((s) => s.loadVoice);
+  const load = async (file: File) => {
+    // a voice file is a few hundred bytes: anything large isn't one
+    if (file.size > 256 * 1024) return setStatus({ text: `${file.name}: too large for a voice file`, error: true });
+    const parsed = parseVoiceFile(await file.text(), file.name);
+    if (!parsed.ok) return setStatus({ text: `${file.name}: ${parsed.error}`, error: true });
+    const { voice } = parsed;
+    loadVoice(voice.body, voice.source);
+    voiceName = voice.name;
+    const n = voice.clamped.length;
+    setStatus({ text: `Loaded: ${file.name}${n ? ` (${n} ${n === 1 ? "value" : "values"} clamped)` : ""}`, error: false });
+  };
+  const save = () => {
+    const { body, source } = useStore.getState();
+    const name = voiceFileName(voiceName);
+    const url = URL.createObjectURL(new Blob([voiceFileJson(voiceName, body, source)], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    setStatus({ text: inPlugin && !document.documentElement.classList.contains("in-browser") ? `Saved to Downloads: ${name}` : `Saved: ${name}`, error: false });
+  };
+  return (
+    <>
+      <button type="button" className="workshop-action workshop-load" onClick={() => input.current?.click()} title="Set the body and voice from a .voice.json file (chimera match makes one from a recording)">
+        Load voice
+      </button>
+      <button type="button" className="workshop-action workshop-save" onClick={save} title="The body, traits, pitch and voice quality as a .voice.json file">
+        Save voice
+      </button>
+      <input
+        ref={input}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        className="workshop-file"
+        aria-label="Voice file"
+        onChange={(e) => {
+          const f = e.currentTarget.files?.[0];
+          e.currentTarget.value = "";
+          if (f) void load(f).catch(() => setStatus({ text: `${f.name}: couldn't be read`, error: true }));
+        }}
+      />
+      {status && (
+        <span className={`workshop-status${status.error ? " error" : ""}`} role="status">
+          {status.text}
+        </span>
+      )}
+    </>
   );
 }

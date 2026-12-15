@@ -497,6 +497,15 @@ async function main() {
         await specimens.first().click();
       }
     }
+    if (modes.includes("play")) {
+      // the voice workshop open, a voice file loaded: its row says so beside the buttons (last: the
+      // voice it loads would change what the other views show)
+      await mode("play");
+      await page.locator(".workshop-toggle").click();
+      await page.locator(".workshop-file").setInputFiles("tests/fixtures/match.voice.json");
+      await page.locator(".workshop-status").waitFor({ timeout: 5000 });
+      await check("play (running), voice workshop, a voice loaded");
+    }
     await page.close();
   }
   await browser.close();

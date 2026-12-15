@@ -196,6 +196,10 @@ fn build(view: platform::View, size: (u32, u32), bridge: &Arc<Bridge>, context: 
             .with_ipc_handler(ipc)
             // a link must not replace the plugin's own page
             .with_navigation_handler(|url| url.starts_with("chimera://") || url.starts_with("http://chimera.localhost/"))
+            // SAVE VOICE: the page's own file (a blob), into the Downloads folder under its name, made
+            // unique (wry's default path). Without a handler WKWebView drops a download. Nothing else
+            // downloads.
+            .with_download_started_handler(|url, _path| url.starts_with("blob:"))
             // macOS: the first click on a window the host hasn't focused still works the control under it
             .with_accept_first_mouse(true)
             .with_devtools(true)

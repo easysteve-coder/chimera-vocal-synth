@@ -508,6 +508,35 @@ for (const slowAt of ["48000", "any", "48000-gesture"]) {
   await page.close();
 }
 
+// the voice workshop's LOAD VOICE: chimera match's file sets the body, the traits and the pitch (the
+// plugin's side, host parameters and gestures, is tools/plugin-e2e.ts); SAVE VOICE writes it back
+{
+  const page = await browser.newPage({ viewport: { width: 1440, height: 980 }, deviceScaleFactor: 1, acceptDownloads: true });
+  page.on("console", (m) => m.type() === "error" && errors.push(`[voice-file] ${m.text()}`));
+  page.on("pageerror", (e) => errors.push(`[voice-file] pageerror: ${e.message}`));
+  await page.goto(url, { waitUntil: "networkidle" });
+  await page.getByRole("radio", { name: "Play" }).click();
+  await page.locator(".workshop-toggle").click();
+  await page.locator(".workshop-file").setInputFiles("tests/fixtures/match.voice.json");
+  await page.locator(".workshop-status").waitFor({ timeout: 5000 });
+  const said = await page.locator(".workshop-status").textContent();
+  const size = await page.getByRole("slider", { name: "Tract size" }).getAttribute("aria-valuetext");
+  const pitch = await page.getByRole("slider", { name: "Pitch" }).first().getAttribute("aria-valuetext");
+  const body = await page.locator(".body-pad").getAttribute("aria-valuetext");
+  logs.push(`[voice-file] ${said}; tract size ${size}; pitch ${pitch}; body ${body}`);
+  if (body !== "Male 16 · Female 84 %") errors.push(`[voice-file] the body pad reads ${body}`);
+  if (said !== "Loaded: match.voice.json") errors.push(`[voice-file] the panel says "${said}"`);
+  if (size !== "+3 %") errors.push(`[voice-file] the tract size dial reads ${size} (want +3 %)`);
+  if (!pitch?.startsWith("196 Hz")) errors.push(`[voice-file] the pitch reads ${pitch} (want the file's 196.3 Hz)`);
+  await page.locator(".voice-workshop").screenshot({ path: `${outDir}/voice-loaded.png` });
+  await page.locator(".view-toggles .toggle", { hasText: "Old plate" }).click();
+  await page.locator(".voice-workshop").screenshot({ path: `${outDir}/voice-loaded-plate.png` });
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.locator(".workshop-save").click()]);
+  const saved = JSON.parse(Buffer.concat(await (await dl.createReadStream()).toArray()).toString("utf8"));
+  if (dl.suggestedFilename() !== "match.voice.json" || saved.body.size !== 3 || saved.source.f0 !== 196.3) errors.push(`[voice-file] SAVE VOICE wrote ${dl.suggestedFilename()}: ${JSON.stringify(saved)}`);
+  await page.close();
+}
+
 // two taps on Record video while the audio is still starting make one clip: the first start gives way (it
 // used to leave a second recorder running that Cancel couldn't reach)
 {

@@ -117,6 +117,8 @@ interface State {
   setTrait: (id: TraitId, value: number) => void;
   /** every voice trait back to the body's own, in the playing voice */
   resetTraits: () => void;
+  /** a voice file's body (blend and traits) and source settings, all at once (`voiceFile.ts`) */
+  loadVoice: (b: BodyMix, source: Partial<VoiceSource>) => void;
   setSource: (v: Partial<VoiceSource>) => void;
   setArtic: (v: Partial<HumanArtic>, tipFree?: boolean) => void;
   setVolume: (v: number) => void;
@@ -381,6 +383,15 @@ export const useStore = create<State>((set, get) => ({
     const b = get().body;
     for (const t of TRAITS) if (traitOf(b, t.id) !== 0) engine.setTrait(t.id, 0);
     set({ body: { ...plainBody(b), throat: 0 } });
+  },
+  loadVoice: (b, source) => {
+    const before = get().body;
+    get().setBody(b);
+    // in the plugin the traits are host parameters, which the body's command leaves as they are:
+    // each one that changes moves as a gesture of its own, so the host records it
+    if (inPlugin) for (const t of TRAITS) if (traitOf(b, t.id) !== traitOf(before, t.id)) engine.setTrait(t.id, traitOf(b, t.id));
+    // after the body, which set the pitch to its default
+    if (Object.keys(source).length) get().setSource(source);
   },
   setSource: (v) => {
     set((s) => ({ source: { ...s.source, ...v } }));

@@ -1161,6 +1161,7 @@ body {
 .workshop-head {
   flex: 1 1 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px 14px;
 }
@@ -1194,7 +1195,7 @@ body {
   white-space: nowrap;
 }
 
-.workshop-reset {
+.workshop-action {
   font: inherit;
   font-size: 11px;
   letter-spacing: 0.08em;
@@ -1206,14 +1207,26 @@ body {
   cursor: pointer;
 }
 
-.workshop-reset:hover:not(:disabled) {
+.workshop-action:hover:not(:disabled) {
   color: var(--ink);
   border-color: var(--blue);
 }
 
-.workshop-reset:disabled {
+.workshop-action:disabled {
   cursor: default;
   border-color: transparent;
+}
+
+/* LOAD VOICE / SAVE VOICE's answer: the file loaded, saved, or why not */
+.workshop-status {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.workshop-status.error {
+  color: var(--red);
 }
 
 .workshop-dials {
