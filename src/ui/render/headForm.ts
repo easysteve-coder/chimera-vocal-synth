@@ -10,11 +10,13 @@
  */
 declare const __BUILTIN_HEAD__: string | null | undefined;
 import { bodyWeights, type BodyMix } from "../body.ts";
-// the default heads: the MakeHuman base mesh with a man's, a woman's and a child's targets (CC0
-// assets, makehumancommunity.org), cut into rings by tools/head/mh-head.py, in template cm
+// the default heads: Blender Studio's Human Base Meshes, the realistic man and woman (one topology) and
+// the woman in a child's proportions (CC0, blender.org), cut into rings and kept as a skin mesh by
+// tools/head/hbm-head.py, in template cm
 import maleHead from "./heads/male.json";
 import femaleHead from "./heads/female.json";
 import childHead from "./heads/child.json";
+import headMesh from "./heads/mesh.json";
 
 /** [x, y] in body cm (male: x forward, y up, the glottis at 0, 0) */
 export type Pt = [number, number];
@@ -68,6 +70,13 @@ export interface HeadForm {
   eyeZ?: number;
   /** a blend's warp (headFormFor): in place of `warp`'s spline */
   warpFn?: (x: number, y: number) => [number, number];
+  /** the default heads' skin as a mesh (the shaded skin; the rings stay for the lines and the rig):
+   *  vertex positions (x, y, z) and their triangles, shared by every default head */
+  mesh?: { pos: Float32Array; tris: Uint16Array };
+  /** the eyeball's radius (the default heads': the source's own eyes) */
+  eyeR?: number;
+  /** the mesh's ear in the side view: x0, x1, y0, y1 (where the plate's ear lines go) */
+  ear?: [number, number, number, number];
 }
 
 const KEY = "chimera.headForm", ON = "chimera.headForm.on";
@@ -146,12 +155,13 @@ function checkWarp(v: unknown): HeadWarp | null {
   if (!o || !pts(o.centers, 3) || !Array.isArray(o.w) || o.w.length !== o.centers.length || !o.w.every((p) => Array.isArray(p) && p.length === 2 && finite(p[0]) && finite(p[1]))) return null;
   if (!Array.isArray(o.a) || o.a.length !== 3 || !o.a.every((p) => Array.isArray(p) && p.length === 2 && finite(p[0]) && finite(p[1]))) return null;
   const w: HeadWarp = { centers: o.centers, w: o.w, a: o.a };
-  // over the head's range it must give finite points near where they went in (a warp, not a jump)
+  // over the head's range it must give finite points near where they went in (a warp, not a jump; a
+  // child's vault, larger for its face than the template's, moves its back by up to ~10 cm)
   const f = warpOf({ warp: w } as HeadForm)!;
   for (let x = -14; x <= 10; x += 3)
     for (let y = -4; y <= 25; y += 3) {
       const [X, Y] = f(x, y);
-      if (!finite(X) || !finite(Y) || Math.hypot(X - x, Y - y) > 8) return null;
+      if (!finite(X) || !finite(Y) || Math.hypot(X - x, Y - y) > 12) return null;
     }
   return w;
 }
@@ -219,8 +229,44 @@ export interface HeadBody {
   bodyParams: { pharynx: number };
 }
 
+function fromBase64(b64: string): Uint8Array {
+  const bin = atob(b64), out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+/** the shared triangles (little-endian uint16, every index below the vertex count) */
+const MESH_TRIS = (() => {
+  try {
+    const m = headMesh as { n: number; tris: string }, b = fromBase64(m.tris), dv = new DataView(b.buffer);
+    const t = new Uint16Array(b.length / 2);
+    for (let i = 0; i < t.length; i++) {
+      t[i] = dv.getUint16(2 * i, true);
+      if (t[i] >= m.n) return null;
+    }
+    return t.length % 3 === 0 ? { n: m.n, tris: t } : null;
+  } catch {
+    return null;
+  }
+})();
+/** a default head's vertex positions (little-endian int16, hundredths of a cm), or none */
+function meshOf(o: unknown): HeadForm["mesh"] | undefined {
+  const s = (o as { mesh?: unknown }).mesh;
+  if (!MESH_TRIS || typeof s !== "string") return undefined;
+  const b = fromBase64(s), dv = new DataView(b.buffer);
+  if (b.length !== 6 * MESH_TRIS.n) return undefined;
+  const pos = new Float32Array(3 * MESH_TRIS.n);
+  for (let i = 0; i < pos.length; i++) pos[i] = dv.getInt16(2 * i, true) / 100;
+  return { pos, tris: MESH_TRIS.tris };
+}
 const DEFAULTS = (() => {
-  const p = (o: unknown) => parseHeadForm(JSON.stringify(o));
+  const p = (o: unknown): HeadForm | null => {
+    const f = parseHeadForm(JSON.stringify({ ...(o as object), mesh: undefined }));
+    if (!f) return null;
+    const r = (o as { eyeR?: unknown }).eyeR;
+    const e = (o as { ear?: unknown }).ear;
+    const ear = Array.isArray(e) && e.length === 4 && e.every(finite) && e[1] > e[0] && e[3] > e[2] ? (e as HeadForm["ear"]) : undefined;
+    return { ...f, mesh: meshOf(o), eyeR: finite(r) && r > 0.5 && r < 2 ? r : undefined, ear };
+  };
   const male = p(maleHead), female = p(femaleHead), child = p(childHead);
   return male?.rings && female?.rings && child?.rings ? { male, female, child } : null;
 })();
@@ -363,10 +409,31 @@ export function blendHeads(list: [HeadForm, number][], k: number, ph: number): H
     });
     return B(X, Y);
   };
+  // the skin mesh, vertex by vertex (when every head has one: they share their triangles)
+  let mesh: HeadForm["mesh"];
+  if (parts.every((p) => p.f.mesh && p.f.mesh.tris === parts[0].f.mesh!.tris)) {
+    const pos = new Float32Array(parts[0].f.mesh!.pos.length);
+    for (const p of parts) {
+      const q = p.f.mesh!.pos;
+      for (let i = 0; i < pos.length; i++) pos[i] += p.w * q[i];
+    }
+    for (let i = 0; i < pos.length; i += 3) {
+      pos[i + 1] = By(pos[i + 1]);
+      pos[i] *= k;
+      pos[i + 2] *= k;
+    }
+    mesh = { pos, tris: parts[0].f.mesh!.tris };
+  }
+  const eyeR = parts.every((p) => p.f.eyeR) ? parts.reduce((a, p) => a + p.w * p.f.eyeR!, 0) * k : undefined;
+  let ear: HeadForm["ear"];
+  if (parts.every((p) => p.f.ear)) {
+    const e = [0, 1, 2, 3].map((i) => parts.reduce((a, p) => a + p.w * p.f.ear![i], 0));
+    ear = [e[0] * k, e[1] * k, By(e[2]), By(e[3])];
+  }
   const flat: Rows = [[yb0, 1], [crownY, 1]];
   return {
     version: 2, neckFront, face, cranium, width: flat, widest: [[yb0, 0.5], [crownY, 0.5]], plane: [[yb0, 6], [crownY, 6]], pf: [[yb0, 2.2], [crownY, 2.2]], pb: [[yb0, 2.2], [crownY, 2.2]],
-    eye: B(...eyeT), eyeZ, grow: [0, 0, 0], rings, warpFn,
+    eye: B(...eyeT), eyeZ, grow: [0, 0, 0], rings, warpFn, mesh, eyeR, ear,
   };
 }
 

@@ -298,8 +298,10 @@ describe("the head on the body", () => {
         expect(x, `${body} at ${y.toFixed(2)}`).toBeLessThanOrEqual(prev + 0.01 * k);
         prev = x;
       }
-      // (and never more than 0.8 cm back per cm up: no ledge)
-      expect(steep, body).toBeLessThan(0.8);
+      // (and never more than 1 cm back per cm up: no ledge. The Human Base Meshes' heads stand 6 to 7
+      // cm behind the neck's column, a woman's and a child's: their nape climbs to 0.82 and 0.96; the
+      // old ledge was a near-flat step)
+      expect(steep, body).toBeLessThan(1.0);
     }
   });
 

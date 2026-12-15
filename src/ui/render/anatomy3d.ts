@@ -555,8 +555,15 @@ function buildRest(model: VoiceModel): Rest {
     const [X, Y] = warp(x, y);
     return { x: X, y: Y };
   };
+  // (a head with a skin mesh has its own ears: the template's set onto the mesh's, box onto box)
+  const EB = [-5.4, -2.55, 9.55, 15.45];
+  const onEar = (x: number, y: number): Vec => {
+    const e = form?.ear;
+    if (!e) return onHead(x, y);
+    return { x: e[0] + ((x - EB[0]) / (EB[1] - EB[0])) * (e[1] - e[0]), y: e[2] + ((y - EB[2]) / (EB[3] - EB[2])) * (e[3] - e[2]) };
+  };
   const onSide = (L: Lines, pts: [number, number][], off: (i: number, n: number) => number, side: number) => {
-    const curve = catmullRom(pts.map(([x, y]) => onHead(x, y)), 4);
+    const curve = catmullRom(pts.map(([x, y]) => onEar(x, y)), 4);
     curve.forEach((p, i) => {
       const s = head.at(p.y);
       L.p(p.x, p.y, side * ((s ? sideZ(s, p.x) : 0) + off(i, curve.length)));
@@ -794,9 +801,10 @@ function buildRest(model: VoiceModel): Rest {
   // (a measured head's from its CT, where they are; showing at least as far as the template's do)
   const eyeZ = form?.eyeZ ?? 3.15 * k;
   const eyeQ = form ? head.at(form.eye[1] - 0.05) : null;
-  const eyeC = form && eyeQ ? { x: form.eyeZ ? Math.max(form.eye[0], frontX(eyeQ, eyeZ, true) - EYE_SHOWS * k) : frontX(eyeQ, 3.15 * k, true) - 0.9, y: form.eye[1] - (form.eyeZ ? 0 : 0.05) } : B(6.15, 15.35);
+  // (a head with a skin mesh has its own eyes' place and size: lids round them, nothing to bring forward)
+  const eyeC = form?.mesh && form.eyeR ? { x: form.eye[0], y: form.eye[1] } : form && eyeQ ? { x: form.eyeZ ? Math.max(form.eye[0], frontX(eyeQ, eyeZ, true) - EYE_SHOWS * k) : frontX(eyeQ, 3.15 * k, true) - 0.9, y: form.eye[1] - (form.eyeZ ? 0 : 0.05) } : B(6.15, 15.35);
   const center = new THREE.Vector3(0.3 * k, (head.y0 + head.y1) / 2, 0);
-  const eyes: V3[] = [[eyeC.x, eyeC.y, eyeZ], [eyeC.x, eyeC.y, -eyeZ]], eyeR = 1.05 * k;
+  const eyes: V3[] = [[eyeC.x, eyeC.y, eyeZ], [eyeC.x, eyeC.y, -eyeZ]], eyeR = form?.mesh && form.eyeR ? form.eyeR : 1.05 * k;
 
   // ---- the same parts as surfaces
   /** a curve through mandible landmarks, as points */
@@ -846,17 +854,29 @@ function buildRest(model: VoiceModel): Rest {
     for (let y = head.y0 + 0.1 * k; y < head.y1 - 0.08 * k; y += 0.25 * k) if (Math.abs(y - lipTop) > 0.05 * k && Math.abs(y - lipBottom) > 0.05 * k) heights.push(y);
     heights.push(lipTop, lipBottom);
     heights.sort((p, q) => p - q);
-    for (const y of heights) {
-      const sec = head.at(y);
-      if (!sec || sec.W < 0.15 * k) continue;
-      rows.push(lift(ringOf(sec, Math.min(0.6 * sec.W, 3.6 * k)), y));
+    if (form?.mesh) {
+      // a head with a skin mesh: its own triangles (cut open, the far half's: none reaching past the midline)
+      const { pos, tris } = form.mesh;
+      for (let i = 0; i < pos.length; i++) skin.pos.push(pos[i]);
+      for (let t = 0; t < tris.length; t += 3) {
+        const a = tris[t], b = tris[t + 1], c = tris[t + 2];
+        if (cut && Math.max(pos[3 * a + 2], pos[3 * b + 2], pos[3 * c + 2]) > 1e-3) continue;
+        skin.idx.push(a, b, c);
+      }
+    } else {
+      for (const y of heights) {
+        const sec = head.at(y);
+        if (!sec || sec.W < 0.15 * k) continue;
+        rows.push(lift(ringOf(sec, Math.min(0.6 * sec.W, 3.6 * k)), y));
+      }
+      skin.grid(rows, !cut);
+      if (rows.length) skin.fan(rows[rows.length - 1], true);
     }
-    skin.grid(rows, !cut);
-    if (rows.length) skin.fan(rows[rows.length - 1], true);
     const lipVert = new Set<number>();
     for (let i = 0; i < skin.pos.length / 3; i++) {
       const x = skin.pos[3 * i], y = skin.pos[3 * i + 1], z = skin.pos[3 * i + 2], sec = head.at(y);
-      if (sec && inLips(x, y, z, sec)) lipVert.add(i);
+      // (a mesh is cut along the hole's edges, tools/head/hbm-head.py: its points on them stay outside)
+      if (sec && (form?.mesh ? y > lipBottom + 0.02 * k && y < lipTop - 0.02 * k && Math.abs(z) < lipHalf - 0.02 * k && x > sec.xw : inLips(x, y, z, sec))) lipVert.add(i);
     }
     const kept: number[] = [];
     for (let t = 0; t < skin.idx.length; t += 3) {
@@ -870,6 +890,12 @@ function buildRest(model: VoiceModel): Rest {
     for (let i = 0; i < nv; i++) {
       w[i] = jawWeight(k, ph, skin.pos[3 * i], skin.pos[3 * i + 1]);
       cw[i] = cheekWeight(k, ph, skin.pos[3 * i], skin.pos[3 * i + 1]);
+    }
+    // (a mesh's triangles are finer than the weights' bands: eased over the surface, or every band's
+    // edge shows as a crease along the jaw)
+    if (form?.mesh) {
+      smoothOver(skin.idx, nv, w, 3, 30);
+      smoothOver(skin.idx, nv, cw, 3, 30);
     }
 
     // skull: the vault, under the skin by the scalp's thickness, from the brain's base up
@@ -896,10 +922,35 @@ function buildRest(model: VoiceModel): Rest {
           inset = measured(r, undefined, inset.cx ?? 0);
         }
       }
+      // a skin mesh's ears have their conchas, deeper than the rings (which have no ears) say: the
+      // skull keeps under them (by the concha's ~1 cm), not showing through
+      const e = form?.mesh ? form.ear : undefined;
+      if (e && inset.ring) {
+        const wy = smooth(e[2] - 0.5 * k, e[2] + 1.0 * k, y) * (1 - smooth(e[3] - 1.0 * k, e[3] + 0.5 * k, y));
+        if (wy > 0) {
+          const r = inset.ring.slice();
+          for (let i = 0; i < r.length / 2; i++) {
+            const wx = smooth(e[0] - 0.5 * k, e[0] + 0.8 * k, r[2 * i]) * (1 - smooth(e[1], e[1] + 1.2 * k, r[2 * i]));
+            r[2 * i + 1] = Math.max(0, r[2 * i + 1] - 1.0 * k * wx * wy);
+          }
+          inset = measured(r, undefined, inset.cx ?? 0);
+        }
+      }
       srows.push(lift(ringOf(inset, 0.5 * inset.W), y));
     }
     skull.grid(srows, !cut);
     if (srows.length) skull.fan(srows[srows.length - 1], true);
+    // cut open, the skull's own section on the midline (the 2D view's: the vault, the occipital bone
+    // down to the foramen magnum, the clivus): bone round the brain's section, which lies over it, so
+    // the skull's base shows between the brain and the spine instead of the brain sitting on the atlas
+    if (cut && prof.skull.length > 3) {
+      const o = prof.skull[0], e = prof.skull[prof.skull.length - 1];
+      const ring = Math.hypot(o.x - e.x, o.y - e.y) < 1e-6 ? prof.skull.slice(0, -1) : prof.skull;
+      const tri = THREE.ShapeUtils.triangulateShape(ring.map((p) => new THREE.Vector2(p.x, p.y)), []);
+      const base = skull.pos.length / 3;
+      for (const p of ring) skull.v(p.x, p.y, -0.03 * k);
+      for (const [a, b, c] of tri) skull.idx.push(base + a, base + b, base + c);
+    }
 
     // brain: its rings, as the wireframe draws them
     const brainM = new MeshData();
@@ -968,12 +1019,13 @@ function buildRest(model: VoiceModel): Rest {
     const eyesM = new MeshData();
     for (const e of eyes) if (!cut || e[2] < 0) eyesM.sphere(e, eyeR, 18);
 
-    // ears: each a dish inside its outlines, standing off the skin as they do (the skin itself has
-    // none: tools/head/mh-head.py takes them out). The rim runs over the helix and back over the
+    // ears, on a head without a skin mesh (a mesh has its own): each a dish inside its outlines,
+    // standing off the skin as they do (the rings have none: tools/head/head_tail.py takes them
+    // out). The rim runs over the helix and back over the
     // tragus; rings shrink from it to the concha, whose floor lies just on the skin, rising as the
     // square of the way out from a third of it (over the antihelix about where its line runs)
     const earsM = new MeshData();
-    for (const side of cut ? [-1] : [1, -1]) {
+    for (const side of form?.mesh ? [] : cut ? [-1] : [1, -1]) {
       const helix = catmullRom(EAR_HELIX.map(([x, y]) => onHead(x, y)), 4);
       const front = catmullRom([EAR_HELIX[EAR_HELIX.length - 1], ...EAR_TRAGUS, EAR_HELIX[0]].map(([x, y]) => onHead(x, y)), 4);
       const rim: [Vec, number][] = [...helix.map((p, i): [Vec, number] => [p, earRimOff(i / (helix.length - 1)) * k]), ...front.map((p, i): [Vec, number] => [p, (0.25 + 0.1 * Math.sin((Math.PI * i) / front.length)) * k])];
@@ -1579,7 +1631,7 @@ export class Anatomy3D {
     }
 
     B.gain = d.inner;
-    this.tongue(f, a, k);
+    this.tongue(f, a, k, G);
     B.line(tongueOutline, f.tongue.length, V.green, 1.6, { hot: true, alpha: artCut });
     B.gain = d.bone;
     B.line(chinNow, chinNow.length / 3, V.red, 1.5, { hot: true, alpha: artCut });
@@ -1806,10 +1858,58 @@ export class Anatomy3D {
     pos.needsUpdate = true;
     col.needsUpdate = true;
     geo.computeVertexNormals();
+    this.lipEdgeNormals(a, NT, NZ, zAt, Wl, reach);
     geo.computeBoundingSphere();
     this.lipMesh.visible = true;
   }
   private lipMesh: THREE.Mesh | null = null;
+  /** the skin's points nearest the patch's, for the skin it was found on */
+  private lipNear: { skin: THREE.BufferGeometry; near: Int32Array } | null = null;
+
+  /** Toward its far edge and its sides the patch takes the skin's own normals (it ends on the skin's
+   *  surface, but its grid is not the skin's, so each lit on its own showed the patch's rectangle). */
+  private lipEdgeNormals(a: Float32Array, NT: number, NZ: number, zAt: (j: number) => number, Wl: number, reach: number): void {
+    const skin = this.built?.skin.geometry, nrm = this.lipMesh!.geometry.getAttribute("normal") as THREE.BufferAttribute;
+    if (!skin) return;
+    const sp = skin.getAttribute("position") as THREE.BufferAttribute, sn = skin.getAttribute("normal") as THREE.BufferAttribute;
+    const n = a.length / 3, wt = new Float32Array(n);
+    for (let l = 0, o = 0; l < 2; l++)
+      for (let i = 0; i <= NT; i++)
+        for (let j = 0; j <= NZ; j++, o++) wt[o] = Math.max(smooth(0.55, 1, i / NT), smooth(Wl - 0.2 * (reach - Wl), reach, Math.abs(zAt(j))));
+    if (this.lipNear?.skin !== skin) {
+      // (found once, at the pose the patch was first drawn in: both move alike from there)
+      const near = new Int32Array(n).fill(-1), P = sp.array as Float32Array;
+      for (let v = 0; v < n; v++) {
+        if (wt[v] <= 0) continue;
+        let best = Infinity;
+        for (let q = 0; q < sp.count; q++) {
+          const dx = P[3 * q] - a[3 * v], dy = P[3 * q + 1] - a[3 * v + 1], dz = P[3 * q + 2] - a[3 * v + 2], d = dx * dx + dy * dy + dz * dz;
+          if (d < best) {
+            best = d;
+            near[v] = q;
+          }
+        }
+      }
+      this.lipNear = { skin, near };
+    }
+    const N = nrm.array as Float32Array, S = sn.array as Float32Array, near = this.lipNear.near;
+    for (let v = 0; v < n; v++) {
+      const q = near[v], w = wt[v];
+      if (q < 0 || w <= 0) continue;
+      let x = N[3 * v] + (S[3 * q] - N[3 * v]) * w, y = N[3 * v + 1] + (S[3 * q + 1] - N[3 * v + 1]) * w, z = N[3 * v + 2] + (S[3 * q + 2] - N[3 * v + 2]) * w;
+      // (the patch's normals face out as the skin's do: flip a skin normal that points the other way)
+      if (S[3 * q] * N[3 * v] + S[3 * q + 1] * N[3 * v + 1] + S[3 * q + 2] * N[3 * v + 2] < 0) {
+        x = N[3 * v] - (S[3 * q] + N[3 * v]) * w;
+        y = N[3 * v + 1] - (S[3 * q + 1] + N[3 * v + 1]) * w;
+        z = N[3 * v + 2] - (S[3 * q + 2] + N[3 * v + 2]) * w;
+      }
+      const L = Math.hypot(x, y, z) || 1;
+      N[3 * v] = x / L;
+      N[3 * v + 1] = y / L;
+      N[3 * v + 2] = z / L;
+    }
+    nrm.needsUpdate = true;
+  }
   private readonly c3 = new THREE.Color();
   private readonly c3b = new THREE.Color();
 
@@ -1862,7 +1962,7 @@ export class Anatomy3D {
   }
 
   // ------------------------------------------------------------------ the tongue
-  private tongue(f: HumanFrame, a: HumanArtic, k: number): void {
+  private tongue(f: HumanFrame, a: HumanArtic, k: number, G: { floor: Vec[]; jawLower: Vec[] }): void {
     const T = f.tongue;
     let iTip = 0, bd = Infinity;
     T.forEach((p, i) => {
@@ -1876,6 +1976,8 @@ export class Anatomy3D {
     const N = 22;
     const st = resample(T.slice(0, iTip + 1), N);
     const lateral = clamp01(a.lateral);
+    const section = tongueSection(T, iTip, G, k);
+    const lower = [...section.slice(iTip), T[0]];
     const frames = st.map((p, i) => {
       const q0 = st[Math.max(0, i - 1)], q1 = st[Math.min(N - 1, i + 1)];
       let tx = q1.x - q0.x, ty = q1.y - q0.y;
@@ -1884,11 +1986,19 @@ export class Anatomy3D {
       ty /= tl;
       const sg = i / (N - 1);
       // outward: the surface runs root → tip with the tongue below it, so its left normal
-      return { p, nx: -ty, ny: tx, W: interp(TONGUE_W, sg) * k, h: (interp(TONGUE_H, sg) + 0.8 * lateral * smooth(0.45, 0.8, sg)) * k };
+      const nx = -ty, ny = tx, h = (interp(TONGUE_H, sg) + 0.8 * lateral * smooth(0.45, 0.8, sg)) * k;
+      // how deep the body is under this point of the back, down to its lower border in the midline
+      // (the underside, the floor of the mouth, the genioglossus' fan, the hyoid): the sides run down to it
+      const D = Math.max(h, rayDepth(p, -nx, -ny, lower) ?? h);
+      return { p, nx, ny, W: interp(TONGUE_W, sg) * k, h, D };
     });
+    /** a point round a station: from the back's midline (0) out over the side (±π/2, at depth h) and
+     *  under it in to the lower border's midline (±π, at depth D) */
     const at = (fr: (typeof frames)[number], ph: number): V3 => {
-      const drop = fr.h * (1 - Math.cos(ph));
-      return [fr.p.x - fr.nx * drop, fr.p.y - fr.ny * drop, fr.W * Math.sin(ph)];
+      const u = Math.abs(ph), sg = Math.sign(ph);
+      const drop = u <= Math.PI / 2 ? fr.h * (1 - Math.cos(u)) : fr.h + (fr.D - fr.h) * Math.sin(u - Math.PI / 2);
+      const z = u <= Math.PI / 2 ? fr.W * Math.sin(u) : fr.W * Math.cos(u - Math.PI / 2) ** 0.6;
+      return [fr.p.x - fr.nx * drop, fr.p.y - fr.ny * drop, sg * z];
     };
     const P = this.tmp;
     for (let i = 1; i < N - 1; i += 2) {
@@ -1901,7 +2011,7 @@ export class Anatomy3D {
       for (const fr of frames) P.p(...at(fr, ph));
       this.beams.poly(P, V.green, Math.abs(ph) > 1 ? 1.25 : 1.0, { alpha: Math.abs(ph) > 1 ? 0.8 : 0.45 });
     }
-    this.tongueSurface(frames.length, (i, ph) => at(frames[i], ph), T);
+    this.tongueSurface(frames.length, (i, ph) => at(frames[i], ph), section);
   }
 
   /** The tongue as a surface: its back from side to side (only the far side when cut open, its
@@ -1910,7 +2020,7 @@ export class Anatomy3D {
     const want = this.surfaces;
     const show = !!want && want.parts.inside;
     if (!show) return;
-    const m = 12, cut = want.cut;
+    const m = 24, cut = want.cut;
     if (!this.tongueMesh || this.tongueShape !== `${n}/${cut}`) {
       // the surface's grid is fixed: n stations by m + 1 points round, moved in place each frame
       const M = new MeshData(), rows: number[][] = [];
@@ -1929,7 +2039,7 @@ export class Anatomy3D {
       this.tongueShape = `${n}/${cut}`;
       this.tongueLast = [];
     }
-    const lo = -Math.PI / 2, hi = cut ? 0 : Math.PI / 2;
+    const lo = -Math.PI, hi = cut ? 0 : Math.PI;
     const geo = this.tongueMesh.geometry, pos = geo.getAttribute("position") as THREE.BufferAttribute, arr = pos.array as Float32Array;
     let o = 0;
     for (let i = 0; i < n; i++) {
@@ -2274,4 +2384,90 @@ function nodeValueAtS(values: ArrayLike<number>, nodeS: Float64Array, s: number)
     }
   }
   return values[best] ?? 0;
+}
+
+/**
+ * The tongue's midsagittal section: its outline from the engine (root, back, tip, underside to the
+ * floor behind the lower teeth) closed the way the tongue sits, not by a chord across the mouth: down
+ * the floor of the mouth to the mandible's genial tubercles (the genioglossus' origin, its fan's
+ * apex), back along the geniohyoid's upper edge to the hyoid, and up the root in front of the
+ * epiglottis to where the outline starts. `G` is the frame's profile (profile.ts: the floor of the
+ * mouth from the genial tubercles to the hyoid, the symphysis), so the jaw and the larynx carry it.
+ */
+export function tongueSection(T: Vec[], iTip: number, G: { floor: Vec[]; jawLower: Vec[] }, k: number): Vec[] {
+  if (T.length < 4 || G.floor.length < 4) return T;
+  const genial = G.floor[0], hyoid = G.floor[3], end = T[T.length - 1], root = T[0];
+  // the floor of the mouth under the tongue's free part: from the outline's end down the
+  // symphysis's back (a little off the bone) to the genial tubercles
+  const sym = G.jawLower.filter((p) => p.y < end.y - 0.1 * k && p.y > genial.y && p.x < end.x + 0.6 * k);
+  const back = sym.length ? sym.reduce((a, p) => (p.x < a.x ? p : a), sym[0]) : null;
+  const tail: Vec[] = [];
+  if (back) tail.push({ x: (back.x + end.x) / 2 - 0.15 * k, y: (back.y + end.y) / 2 });
+  tail.push({ x: genial.x - 0.1 * k, y: genial.y + 0.15 * k });
+  // the genioglossus' lower border, a little sagging, then the hyoid's upper edge
+  const mid = { x: (genial.x + hyoid.x) / 2, y: (genial.y + hyoid.y) / 2 - 0.15 * k };
+  tail.push(mid, { x: hyoid.x, y: hyoid.y + 0.1 * k });
+  // up the root to the outline's start (the vallecula, in front of the epiglottis)
+  tail.push({ x: (hyoid.x + root.x) / 2, y: (hyoid.y + root.y) / 2 + 0.05 * k });
+  const out = [...T, ...tail];
+  // (an articulation that would make the outline cross itself keeps the engine's own outline)
+  return selfCrosses(out) ? T : out;
+}
+
+/** how far from p along (dx, dy) the polyline is first met (null: never) */
+function rayDepth(p: Vec, dx: number, dy: number, line: Vec[]): number | null {
+  let best: number | null = null;
+  for (let i = 0; i + 1 < line.length; i++) {
+    const a = line[i], b = line[i + 1], ex = b.x - a.x, ey = b.y - a.y;
+    const det = dx * -ey - dy * -ex;
+    if (Math.abs(det) < 1e-12) continue;
+    const ax = a.x - p.x, ay = a.y - p.y;
+    const t = (ax * -ey - ay * -ex) / det, u = (dx * ay - dy * ax) / det;
+    if (t > 1e-3 && u >= 0 && u <= 1 && (best === null || t < best)) best = t;
+  }
+  return best;
+}
+
+/** whether a closed polygon's edges cross (not counting neighbours) */
+function selfCrosses(P: Vec[]): boolean {
+  const n = P.length;
+  const cross = (a: Vec, b: Vec, c: Vec) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  for (let i = 0; i < n; i++) {
+    const a = P[i], b = P[(i + 1) % n];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const c = P[j], d = P[(j + 1) % n];
+      if (cross(a, b, c) * cross(a, b, d) < 0 && cross(c, d, a) * cross(c, d, b) < 0) return true;
+    }
+  }
+  return false;
+}
+
+/** a mesh's weights eased where they change: each point there (and `rings` of neighbours round it) the
+ *  mean of its neighbours, `passes` times; the points where nothing changes hold theirs */
+function smoothOver(idx: number[], n: number, w: Float32Array, rings: number, passes: number): void {
+  const nb: number[][] = Array.from({ length: n }, () => []);
+  for (let t = 0; t < idx.length; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const a = idx[t + e], b = idx[t + ((e + 1) % 3)];
+      nb[a].push(b);
+      nb[b].push(a);
+    }
+  let free = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (nb[i].some((j) => Math.abs(w[j] - w[i]) > 1e-4)) free[i] = 1;
+  for (let r = 0; r < rings; r++) {
+    const grown = free.slice();
+    for (let i = 0; i < n; i++) if (free[i]) for (const j of nb[i]) grown[j] = 1;
+    free = grown;
+  }
+  const tmp = new Float32Array(n);
+  for (let p = 0; p < passes; p++) {
+    tmp.set(w);
+    for (let i = 0; i < n; i++) {
+      if (!free[i] || !nb[i].length) continue;
+      let s = 0;
+      for (const j of nb[i]) s += tmp[j];
+      w[i] = s / nb[i].length;
+    }
+  }
 }
