@@ -65,9 +65,17 @@ export function drawReadouts(ctx: CanvasRenderingContext2D, layout: ReadoutLayou
     dot(ctx, cx + 6, cy + 4, 4, s.color);
     label(ctx, s.label.toUpperCase(), cx + 16, cy + 8, { size: 11, color: s.color, ls: 0.2 });
     const by = cy + 18 + big * 1.1;
+    const vo = { size: s.value.length > 3 ? big * 0.82 : big, color: s.color, weight: "m" as const, ls: 0.04 };
     if (s.ipa) ipaGlyph(ctx, cx + big * 0.6, by, s.value, big * 1.45, s.color);
-    else label(ctx, s.value.toUpperCase(), cx, by, { size: s.value.length > 3 ? big * 0.82 : big, color: s.color, weight: "m", ls: 0.04 });
-    if (s.unit) label(ctx, s.unit.toUpperCase(), s.ipa ? cx + big * 1.5 : cx + (s.value.length > 3 ? 0 : big * 1.64), s.ipa || s.value.length <= 3 ? by : by + 18, { size: 11, color: s.color, ls: 0.16 });
+    else label(ctx, s.value.toUpperCase(), cx, by, vo);
+    if (!s.unit) return;
+    const uo = { size: 11, color: s.color, ls: 0.16 };
+    // a long value's unit goes under it, or beside it where that would leave the canvas (the soft
+    // palate's 0.03 CM² on a short screen)
+    if (s.ipa) label(ctx, s.unit.toUpperCase(), cx + big * 1.5, by, uo);
+    else if (s.value.length <= 3) label(ctx, s.unit.toUpperCase(), cx + big * 1.64, by, uo);
+    else if (by + 18 <= h - 2) label(ctx, s.unit.toUpperCase(), cx, by + 18, uo);
+    else label(ctx, s.unit.toUpperCase(), cx + labelWidth(ctx, s.value.toUpperCase(), vo) + 6, by, uo);
   });
 }
 

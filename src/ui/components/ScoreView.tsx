@@ -124,7 +124,10 @@ export function ScoreView() {
       tri.lineTo(x, top - 3);
       tri.closePath();
       beam(ctx, tri, V.white, 1.1);
-      label(ctx, `${Math.max(0, now).toFixed(2)} S`, x + 8, top - 4, { size: LABEL_MIN, color: mix(V.white, "#000000", 0.2), ls: 0.12 });
+      // after the playhead, or before it near the right edge (it ran off the canvas there)
+      const time = `${Math.max(0, now).toFixed(2)} S`, to = { size: LABEL_MIN, color: mix(V.white, "#000000", 0.2), ls: 0.12 };
+      const after = x + 8 + labelWidth(ctx, time, to) <= w - 2;
+      label(ctx, time, after ? x + 8 : x - 8, top - 4, { ...to, align: after ? "left" : "right" });
     }
   });
   return <canvas ref={ref} className="score-canvas" aria-label="Gestural score of the current utterance: which articulator moves, when, and how they overlap" role="img" />;
