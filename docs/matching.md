@@ -58,8 +58,22 @@ it is also written next to the preset.
   `nasal`, and with `--source` `breathy`, `pressed`, `rough`);
 - `match`: what was fitted, each value with its uncertainty and how well the recording pins it.
 
-Neither the app nor the plugin imports a file yet: set the body on the triangle and the VOICE dials
-(app), or type the values into the host's parameters (plugin).
+`kind` (`chimera-voice`) and `version` (1) say what the file is.
+
+## Loading the result
+
+In the app or the plugin: open the VOICE row (the toggle beside the body triangle), press **LOAD
+VOICE** and choose `me.voice.json`. It sets the body blend, the five traits (a trait the file leaves
+out is the body's own), the pitch (`source.f0`, Play's) and, if the file has them (`--source`),
+Breathy, Pressed and Rough, all at once; the row says `Loaded: me.voice.json`. A value past a dial's
+range is set to its end and the row counts it; a file that isn't a voice file, or one from a newer
+version, is refused with the reason, and nothing changes. `match` (the fit's uncertainties) is not
+read. In the plugin the traits and the three dials move as host parameters, each as a gesture, so
+the host records them (docs/plugin.md, "Loading a voice").
+
+**SAVE VOICE** writes the voice as it is now (body, traits, pitch, Breathy, Pressed, Rough) in the
+same format, without `match`: to keep a voice or pass it on. The browser saves it as a download; the
+plugin in the Downloads folder.
 
 ## What is measured, and why
 

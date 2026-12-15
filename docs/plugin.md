@@ -404,6 +404,23 @@ from the host parameters, whatever the page sent. A project saved before them (n
 named) gets 0 for each in `migrate_state`, so it sounds as it did, whatever the instance was set
 to; `Settings` stays version 3 (the traits never lived in it).
 
+**Loading a voice** (`chimera match`'s `<name>.voice.json`, docs/matching.md): the VOICE row's
+LOAD VOICE opens the system's file panel, the page reads the file itself and refuses anything that
+isn't a voice file with the reason in the row (`src/ui/voiceFile.ts`: another `kind`, a newer
+`version`, no `body`, a value that isn't a number; values past a dial's range are set to its end and
+counted). It then sends the Body command (the blend: a new voice, as clicking the triangle) and moves
+each trait that changes and the `breathy`, `pressed` and `rough` dials the file has as host
+parameters, each as a gesture of its own, so the host records them as automation or in its undo
+history (one entry per parameter: the host has no way to group them). The file's `f0` goes with the
+`source` command, as Play's pitch. SAVE VOICE writes the current body, traits, pitch and those three
+dials in the same format; the plugin's webview saves it in the Downloads folder (`with_download_started_handler`
+in `editor/mod.rs`, wry's default path made unique: `me (1).voice.json`; only the page's own `blob:`
+files download), on Linux the browser does. Neither needs a bridge command: WKWebView and WebView2
+show their system's open panel for an `<input type=file>` themselves (wry's `runOpenPanelWithParameters`
+on macOS). `tools/plugin-e2e.ts` loads `tests/fixtures/match.voice.json` and checks the parameters, the
+gestures, the project's body and pitch, a refused file, and the saved file; the WKWebView's panel and
+download themselves are only tried in a host.
+
 ## The bridge
 
 The page comes from the same `dist/` as the website, embedded by `build.rs` (source maps and the
