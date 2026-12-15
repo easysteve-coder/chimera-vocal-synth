@@ -224,22 +224,14 @@ pub fn preset_json(m: &Matched, rec: &Recording, name: &str) -> serde_json::Valu
         body = body.with(t, round(mix.get(t), t.spec().step));
     }
     let src = SourcePatch { f0: Some(round(f0, 0.1)), breathiness: src.breathiness.map(|x| round(x, 0.01)), tension: src.tension.map(|x| round(x, 0.01)), roughness: src.roughness.map(|x| round(x, 0.01)), ..SourcePatch::default() };
-    let mut plugin = serde_json::Map::new();
-    for t in VoiceTrait::ALL {
-        plugin.insert(t.spec().id.into(), body.get(t).into());
-    }
-    for (id, v) in [("breathy", src.breathiness), ("pressed", src.tension), ("rough", src.roughness)] {
-        if let Some(v) = v {
-            plugin.insert(id.into(), v.into());
-        }
-    }
+    let plugin = plugin_values(&body, &src);
     let mut fitted = serde_json::Map::new();
     for (i, k) in m.knobs.iter().enumerate() {
         fitted.insert(k.id().into(), serde_json::json!({ "value": m.best.x[i], "sd": finite_or_null(m.ident.sd[i]), "determined": determined(*k, m.ident.sd[i]) }));
     }
     serde_json::json!({
-        "kind": "chimera-voice",
-        "version": 1,
+        "kind": VOICE_KIND,
+        "version": VOICE_VERSION,
         "name": name,
         "body": body,
         "source": src,
@@ -254,6 +246,25 @@ pub fn preset_json(m: &Matched, rec: &Recording, name: &str) -> serde_json::Valu
             "tract_cm": m.best.tract_cm,
         },
     })
+}
+
+/// What a voice file says it is; the app's LOAD VOICE refuses another kind or a newer version
+/// (`src/ui/voiceFile.ts`).
+pub const VOICE_KIND: &str = "chimera-voice";
+pub const VOICE_VERSION: u32 = 1;
+
+/// The voice under the plugin's host parameter IDs: the traits, and the source dials that are set.
+pub fn plugin_values(body: &BodyMix, src: &SourcePatch) -> serde_json::Map<String, serde_json::Value> {
+    let mut plugin = serde_json::Map::new();
+    for t in VoiceTrait::ALL {
+        plugin.insert(t.spec().id.into(), body.get(t).into());
+    }
+    for (id, v) in [("breathy", src.breathiness), ("pressed", src.tension), ("rough", src.roughness)] {
+        if let Some(v) = v {
+            plugin.insert(id.into(), v.into());
+        }
+    }
+    plugin
 }
 
 fn finite_or_null(x: f64) -> serde_json::Value {
@@ -591,6 +602,29 @@ mod tests {
         let body: BodyMix = serde_json::from_value(preset["body"].clone()).unwrap();
         assert!((body.female - mix.female).abs() < 0.01);
         let _: SourcePatch = serde_json::from_value(preset["source"].clone()).unwrap();
+    }
+
+    /// The app's fixtures (tests/fixtures): one in this writer's format, which the app's LOAD VOICE
+    /// reads (tests/voice-file.test.ts), and SAVE VOICE's file of it, which has to read here the same.
+    #[test]
+    fn the_apps_voice_files_read_as_presets() {
+        let read = |name: &str| -> (BodyMix, SourcePatch, serde_json::Value) {
+            let path = format!("{}/../../tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(v["kind"], VOICE_KIND, "{name}");
+            assert_eq!(v["version"], VOICE_VERSION, "{name}");
+            let body: BodyMix = serde_json::from_value(v["body"].clone()).unwrap();
+            let src: SourcePatch = serde_json::from_value(v["source"].clone()).unwrap();
+            // as numbers: JavaScript writes 3.0 as 3
+            let numbers = |m: &serde_json::Map<String, serde_json::Value>| m.iter().map(|(k, x)| (k.clone(), x.as_f64())).collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(numbers(&plugin_values(&body, &src)), numbers(v["plugin"].as_object().unwrap()), "{name}: plugin");
+            (body, src, v)
+        };
+        let (body, src, matched) = read("match.voice.json");
+        // the body as this writer writes it (a trait at 0 left out, except the throat)
+        assert_eq!(serde_json::to_value(body).unwrap(), matched["body"]);
+        let (saved_body, saved_src, _) = read("saved.voice.json");
+        assert_eq!((saved_body, saved_src), (body, src));
     }
 
     #[test]

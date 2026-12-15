@@ -1,0 +1,29 @@
+{
+  "kind": "chimera-voice",
+  "version": 1,
+  "name": "match",
+  "body": {
+    "female": 0.84,
+    "child": 0,
+    "throat": 0.4,
+    "size": 3,
+    "open": -2,
+    "nasal": 0.03
+  },
+  "source": {
+    "f0": 196.3,
+    "breathiness": 0.21,
+    "tension": 0.35,
+    "roughness": 0.04
+  },
+  "plugin": {
+    "throat": 0.4,
+    "size": 3,
+    "folds": 0,
+    "open": -2,
+    "nasal": 0.03,
+    "breathy": 0.21,
+    "pressed": 0.35,
+    "rough": 0.04
+  }
+}
