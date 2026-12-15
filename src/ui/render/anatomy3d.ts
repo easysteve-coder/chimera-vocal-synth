@@ -343,6 +343,8 @@ interface Rest {
   chin: Float32Array;
   eyes: V3[];
   eyeR: number;
+  /** the skin is a mesh (a default head's), not rings */
+  meshSkin: boolean;
   /** the parts as surfaces (see surfaces3d.ts), the outer shells cut to their far half or whole */
   surfaces: (cut: boolean) => SurfaceSet;
 }
@@ -373,6 +375,9 @@ function jawWeight(k: number, ph: number, x: number, y: number): number {
   const wb = smooth(xr - 5, xr - 0.3, X);
   return wv * wl * wb;
 }
+
+/** the neck below this (template cm, as jawWeight's Y) stays when the jaw turns (a mesh's skin) */
+const JAW_NECK = -3.5;
 
 /** how far the cheeks push out at full puff (template cm): to the side, and a little forward */
 const PUFF_OUT = 1.7, PUFF_FWD = 0.55;
@@ -891,10 +896,24 @@ function buildRest(model: VoiceModel): Rest {
       w[i] = jawWeight(k, ph, skin.pos[3 * i], skin.pos[3 * i + 1]);
       cw[i] = cheekWeight(k, ph, skin.pos[3 * i], skin.pos[3 * i + 1]);
     }
-    // (a mesh's triangles are finer than the weights' bands: eased over the surface, or every band's
-    // edge shows as a crease along the jaw)
+    // A mesh's jaw weight runs along its surface: held where the bone carries the skin all the way
+    // (over the mandible), where it stays (above the mouth's corners, behind the ramus, the neck's foot)
+    // and round the lips' patch (whose edge takes jawWeight too), and between them the
+    // smoothest (harmonic) fill. Set by height and depth alone, it gave the throat and the neck's top
+    // a third of the jaw's turn, and the skin under the chin, wide open, folded over the throat.
     if (form?.mesh) {
-      smoothOver(skin.idx, nv, w, 3, 30);
+      const P = form.mesh.pos, nfix = new Uint8Array(nv);
+      for (let i = 0; i < nv; i++) {
+        const x = P[3 * i], y = P[3 * i + 1], z = P[3 * i + 2], X = x / k, Yb = y / k;
+        const Y = Yb >= 7 ? Yb : 7 - (7 - Yb) / ph;
+        const nearLips = y > lipBottom - 0.4 * k && y < lipTop + 0.4 * k && Math.abs(z) < lipHalf + 0.5 * k && X > 2;
+        // (what stays: above the mouth's corners and behind the ramus; under the jaw, only the neck's foot)
+        const stays = 1 - smooth(7.6, 9.1, Y) < 0.002 || smooth(interp(RAMUS_BACK, Y) - 5, interp(RAMUS_BACK, Y) - 0.3, X) < 0.002;
+        if (nearLips || stays || Y < JAW_NECK) nfix[i] = 1;
+        else if (w[i] > 0.998 && Y > interp(JAW_BORDER, X) - 0.3) nfix[i] = 1;
+        if (Y < JAW_NECK) w[i] = 0;
+      }
+      harmonic(form.mesh.tris, P, nv, w, nfix);
       smoothOver(skin.idx, nv, cw, 3, 30);
     }
 
@@ -1048,7 +1067,7 @@ function buildRest(model: VoiceModel): Rest {
       skin: { data: skin, rest: new Float32Array(skin.pos), w, c: cw },
     };
   };
-  return { model, head, condyle, lipHalf, lipTop, lipBottom, center, shell, fixed, jaw, chin, eyes, eyeR, surfaces };
+  return { model, head, condyle, lipHalf, lipTop, lipBottom, center, shell, fixed, jaw, chin, eyes, eyeR, surfaces, meshSkin: !!form?.mesh };
 }
 
 // ------------------------------------------------------------------ the renderer
@@ -1786,14 +1805,14 @@ export class Anatomy3D {
     if (open) for (let i = n - 1; i > 0; i--) P.p(...pt(false, 0, -Wm + (2 * Wm * i) / n));
     B.poly(P, V.pink, this.drawing.parts?.pop ? 2.1 * widen : 2.1, { hot: true, close: open });
     const mouth = open ? P.a.slice(0, P.n * 3) : null;
-    this.lipSurface(pt, Wm, Wl, k, open);
+    this.lipSurface(pt, Wm, Wl, k, open, rest.meshSkin);
     return mouth;
   }
 
   /** The lips' patch as a surface, filling the skin's hole round the mouth: each lip from its edge
    *  out to the patch's far edge, vermilion inside its border and skin beyond (vermilion only with
    *  the face shown). Its grid is fixed and moved in place each frame. */
-  private lipSurface(pt: (upper: boolean, t: number, z: number, seam?: boolean) => V3, Wm: number, Wl: number, k: number, open: boolean): void {
+  private lipSurface(pt: (upper: boolean, t: number, z: number, seam?: boolean) => V3, Wm: number, Wl: number, k: number, open: boolean, meshSkin: boolean): void {
     const want = this.surfaces;
     if (!want || !want.parts.skin) return;
     // columns: the sides past the hole's edge (on the bare skin), the corners exactly at ±Wm
@@ -1858,7 +1877,7 @@ export class Anatomy3D {
     pos.needsUpdate = true;
     col.needsUpdate = true;
     geo.computeVertexNormals();
-    this.lipEdgeNormals(a, NT, NZ, zAt, Wl, reach);
+    this.lipEdgeNormals(a, NT, NZ, zAt, Wl, reach, Wv, meshSkin);
     geo.computeBoundingSphere();
     this.lipMesh.visible = true;
   }
@@ -1868,14 +1887,17 @@ export class Anatomy3D {
 
   /** Toward its far edge and its sides the patch takes the skin's own normals (it ends on the skin's
    *  surface, but its grid is not the skin's, so each lit on its own showed the patch's rectangle). */
-  private lipEdgeNormals(a: Float32Array, NT: number, NZ: number, zAt: (j: number) => number, Wl: number, reach: number): void {
+  private lipEdgeNormals(a: Float32Array, NT: number, NZ: number, zAt: (j: number) => number, Wl: number, reach: number, Wv: number, mesh: boolean): void {
     const skin = this.built?.skin.geometry, nrm = this.lipMesh!.geometry.getAttribute("normal") as THREE.BufferAttribute;
     if (!skin) return;
     const sp = skin.getAttribute("position") as THREE.BufferAttribute, sn = skin.getAttribute("normal") as THREE.BufferAttribute;
     const n = a.length / 3, wt = new Float32Array(n);
     for (let l = 0, o = 0; l < 2; l++)
       for (let i = 0; i <= NT; i++)
-        for (let j = 0; j <= NZ; j++, o++) wt[o] = Math.max(smooth(0.55, 1, i / NT), smooth(Wl - 0.2 * (reach - Wl), reach, Math.abs(zAt(j))));
+        // (a skin mesh's from the vermilion's ends and from a third of the way out: its surface round
+        // the hole has its own relief, which the patch's smooth bowl does not; lit apart, the hole's
+        // edge showed)
+        for (let j = 0; j <= NZ; j++, o++) wt[o] = mesh ? Math.max(smooth(0.3, 1, i / NT), smooth(Wv, reach, Math.abs(zAt(j)))) : Math.max(smooth(0.55, 1, i / NT), smooth(Wl - 0.2 * (reach - Wl), reach, Math.abs(zAt(j))));
     if (this.lipNear?.skin !== skin) {
       // (found once, at the pose the patch was first drawn in: both move alike from there)
       const near = new Int32Array(n).fill(-1), P = sp.array as Float32Array;
@@ -2469,5 +2491,42 @@ function smoothOver(idx: number[], n: number, w: Float32Array, rings: number, pa
       for (const j of nb[i]) s += tmp[j];
       w[i] = s / nb[i].length;
     }
+  }
+}
+
+/** w filled in harmonically over a mesh (each free point the mean of its neighbours, the nearer
+ *  weighing more: a mesh's points lie unevenly), the points marked in `fixed` holding theirs
+ *  (Gauss-Seidel from w as it is) */
+function harmonic(tris: ArrayLike<number>, pos: ArrayLike<number>, n: number, w: Float32Array, fixed: Uint8Array): void {
+  const deg = new Uint32Array(n + 1);
+  for (let t = 0; t < tris.length; t++) deg[tris[t] + 1] += 2;
+  for (let i = 0; i < n; i++) deg[i + 1] += deg[i];
+  const nb = new Uint32Array(deg[n]), ew = new Float32Array(deg[n]), fill = deg.slice(0, n);
+  for (let t = 0; t < tris.length; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const a = tris[t + e], b = tris[t + ((e + 1) % 3)];
+      const g = 1 / (Math.hypot(pos[3 * a] - pos[3 * b], pos[3 * a + 1] - pos[3 * b + 1], pos[3 * a + 2] - pos[3 * b + 2]) + 0.02);
+      ew[fill[a]] = g;
+      nb[fill[a]++] = b;
+      ew[fill[b]] = g;
+      nb[fill[b]++] = a;
+    }
+  const free: number[] = [];
+  for (let i = 0; i < n; i++) if (!fixed[i] && deg[i + 1] > deg[i]) free.push(i);
+  for (let it = 0; it < 4000; it++) {
+    let moved = 0;
+    for (const i of free) {
+      let s = 0, g = 0;
+      for (let j = deg[i]; j < deg[i + 1]; j++) {
+        s += ew[j] * w[nb[j]];
+        g += ew[j];
+      }
+      const v = s / g;
+      // (over-relaxed: the fill reaches across a band of a few hundred points)
+      const nv = w[i] + 1.8 * (v - w[i]);
+      moved = Math.max(moved, Math.abs(nv - w[i]));
+      w[i] = Math.min(1, Math.max(0, nv));
+    }
+    if (moved < 1e-5) break;
   }
 }
