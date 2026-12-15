@@ -83,8 +83,7 @@ def childlike(S, tris, eye):
     wz = np.exp(-(S[:, 2] / 4.0) ** 2)                          # its front, not the cheeks' sides
     S[:, 0] = np.where(x > plane, plane + (x - plane) * (1 - 0.2 * wy * wz), x)
     # and the face 0.85 as wide (bizygomatic and bigonial breadth ~85-90% of the adult's, against the
-    # vault's ~97%; the rig's grid is fussy here: at 0.8, and at 1, a quad beside the mouth's corner
-    # folds with the neck bent and turned, tests/rig.test.ts)
+    # vault's ~97%; the rig's grid holds from 0.8 to 1, tests/rig.test.ts)
     # (fading out up to the eyes and back to the ears, over centimetres: a narrower band put a ridge round
     # the head)
     wn = (1 - ss(ye - 4.0, ye + 0.5, S[:, 1])) * ss(eye[0] - 8.0, eye[0] - 3.0, S[:, 0])
@@ -195,11 +194,10 @@ def upright(X, tris):
 
 
 def conform(X, Y, R, Re, CX, PHI, E):
-    """the mesh moved along the rings' rays where the rings were reshaped and a mesh needs it too: the
-    neck onto the rings' column (the mesh's own leans into its shoulders) up to under the jaw, and
-    behind, the nape (the mesh's stands ~2 cm behind the column). The jaw's angle and the chin's
-    underside keep the mesh's own (the rings', reshaped for the rig, folded the mesh's), and so does
-    everything above: there the rings only smoothed what the mesh has (eyes' pits, ears' roots)."""
+    """the mesh moved along the rings' rays where the rings were reshaped and a mesh needs it too:
+    behind, the nape (the mesh's stands ~2 cm behind the column; upright() has stood the neck onto
+    it). Everything else keeps the mesh's own: there the rings only smoothed what the mesh has (eyes'
+    pits, ears' roots)."""
     dx, z = X[:, 0] - CX, np.abs(X[:, 2])
     ph = np.arctan2(z, -dx); r = np.hypot(dx, z)
     y = X[:, 1]
@@ -219,10 +217,13 @@ def conform(X, Y, R, Re, CX, PHI, E):
 def onto_rings_at_mouth(X, Y, R, CX, PHI):
     """round the mouth's hole, the skin laid onto the rings: the lips' patch filling the hole runs out
     onto the rings' surface (anatomy3d.ts lipPatch, `seam`), so the mesh's edge meets it there (fading
-    out within 0.4 cm; under the nose the rings stand ahead of the mesh by its nostrils)"""
+    out within 0.4 cm above and below, 0.8 to the sides; under the nose the rings stand ahead of the
+    mesh by its nostrils)"""
     lo, hi = M["lowerLip"][-1][1], M["upperLip"][-1][1]
     y, z = X[:, 1], np.abs(X[:, 2])
-    w = (1 - ss(0, 0.4, y - hi)) * (1 - ss(0, 0.4, lo - y)) * (1 - ss(3.0, 3.6, z)) * (X[:, 0] > 1.0)
+    # (all the way out to where the patch's sides end on the skin, 3.4: anatomy3d.ts lipSurface
+    # `reach`; the patch lay over a skin 1-2 mm off it there, its rectangle showing)
+    w = (1 - ss(0, 0.4, y - hi)) * (1 - ss(0, 0.4, lo - y)) * (1 - ss(3.4, 4.2, z)) * (X[:, 0] > 1.0)
     dx = X[:, 0] - CX
     ph = np.arctan2(z, -dx); r = np.hypot(dx, z)
     k = (r + (ring_r(R, Y, PHI, y, ph) - r) * w) / np.maximum(r, 1e-9)
@@ -268,19 +269,96 @@ def with_splits(X, splits):
     return X
 
 
-def neck_tube(X, faces, Y, R, CX, PHI, loop, NJ):
-    """the neck under the mesh's cut (y_c): from each point of its lower edge straight down the rings to
-    the neck's foot, NJ steps (the mesh's own neck leans into its shoulders)"""
-    P = X[loop]
-    ph = np.arctan2(np.abs(P[:, 2]), -(P[:, 0] - CX)); sg = np.where(P[:, 2] < 0, -1.0, 1.0)
+def loop_angle(P, CX):
+    """the angle round the neck's axis, unwrapped along the loop, and the direction it runs"""
+    th = np.unwrap(np.arctan2(P[:, 2], P[:, 0] - CX))
+    return th, np.sign(th[-1] - th[0])
+
+
+def neck_quads(loop, NJ, nv):
+    """the tube's triangles: under each edge of the loop (as the mesh runs it, so the same winding)
+    a column of NJ quads down to the neck's foot"""
+    L = len(loop)
+    col = lambda i, j: loop[i] if j == 0 else nv + (j - 1) * L + i
+    tris = []
+    for i in range(L):
+        i2 = (i + 1) % L
+        for j in range(NJ):
+            a0, b0, a1, b1 = col(i, j), col(i2, j), col(i, j + 1), col(i2, j + 1)
+            tris += [[b0, a0, a1], [b0, a1, b1]]
+    return np.array(tris)
+
+
+def neck_tube(P, loop, Y, R, CX, PHI, NJ):
+    """the tube's points under the mesh's cut: NJ rows down the rings to the neck's foot, one under
+    each of the loop's points, evened out round the neck over the first rows; over the first 2 cm
+    from the loop's radius and slope on (the mesh's, by angle) onto the rings' column"""
+    th, sg = loop_angle(P[loop], CX)
+    L = len(loop)
+    r0 = np.hypot(P[loop, 0] - CX, P[loop, 2])
+    u = (th - th[0]) * sg
+    even = th[0] + sg * 2 * np.pi * np.arange(L) / L
+    y0 = P[loop, 1].mean()
+    up = P[(P[:, 1] > y0 + 0.2) & (P[:, 1] < y0 + 0.5)]
+    ta = np.arctan2(up[:, 2], up[:, 0] - CX); ra = np.hypot(up[:, 0] - CX, up[:, 2]); ya = up[:, 1]
+    rr = lambda t: np.interp((t - th[0]) * sg, np.r_[u, 2 * np.pi], np.r_[r0, r0[0]])
+    def slope(t):
+        tt = np.arctan2(np.sin(t), np.cos(t)); d = np.empty(L); rt = rr(t)
+        for i in range(L):
+            near = np.abs(np.angle(np.exp(1j * (ta - tt[i])))) < 0.06
+            d[i] = np.mean((ra[near] - rt[i]) / (ya[near] - y0)) if near.any() else 0.0
+        # (no more than the neck's own flare: over the throat, a chin close above pulled it out)
+        d = np.clip(d, -0.6, 0.6)
+        for _ in range(4): d = (np.roll(d, 1) + 2 * d + np.roll(d, -1)) / 4
+        return d
+    dr = slope(th)
     out = []
-    r0 = np.hypot(P[:, 0] - CX, P[:, 2])
     for j in range(1, NJ + 1):
-        y = P[:, 1] + (Y[0] - P[:, 1]) * j / NJ
-        # (from the mesh's edge onto the column over the first 2 cm)
-        r = r0 + (ring_r(R, Y, PHI, y, ph) - r0) * ss(0, 2.0, P[:, 1] - y)
-        out.append(np.c_[CX - r * np.cos(ph), y, sg * r * np.sin(ph)])
+        t = th + (even - th) * ss(0, 4, j)
+        rt = rr(t)
+        ph = np.arctan2(np.abs(np.sin(t)), -np.cos(t)); zs = np.where(np.sin(t) < 0, -1.0, 1.0)
+        y = np.full(L, y0 + (Y[0] - y0) * j / NJ)
+        r = rt - dr * (y0 - y) + (ring_r(R, Y, PHI, y, ph) - rt + dr * (y0 - y)) * ss(0, 2.0, y0 - y)
+        out.append(np.c_[CX - r * np.cos(ph), y, zs * r * np.sin(ph)])
     return np.concatenate(out)
+
+
+def ease_loop(P, loop, CX, y):
+    """the loop laid level at y and its radius eased round it: the mesh is cut along its triangles
+    (a plane's cut left slivers there that a turning jaw flipped), so its edge zigzags up to a
+    triangle's height above y and in and out, and the tube under it would carry that down as ridges"""
+    P = P.copy()
+    d = P[loop][:, [0, 2]] - [CX, 0]
+    r = np.hypot(d[:, 0], d[:, 1]); r0 = r.copy()
+    for _ in range(6): r = (np.roll(r, 1) + 2 * r + np.roll(r, -1)) / 4
+    P[loop, 0] = CX + d[:, 0] * r / r0
+    P[loop, 2] = d[:, 1] * r / r0
+    P[loop, 1] = y
+    return P
+
+
+def smooth_neck(P, faces, y0, y1, passes, fixed):
+    """the mesh's neck over the cut eased (mean of neighbours, fading out from y0 to y1): its
+    sculpted folds end at the cut, where the tube's plain column takes over"""
+    n = len(P)
+    nb = [[] for _ in range(n)]
+    for f in faces:
+        for a_, b_ in ((f[0], f[1]), (f[1], f[2]), (f[2], f[0])):
+            nb[a_].append(b_); nb[b_].append(a_)
+    w = 1 - ss(y0, y1, P[:, 1])
+    idx = np.where(w > 0)[0]
+    yf = P[fixed, 1].copy()
+    for _ in range(passes):
+        Q = P.copy()
+        for i in idx:
+            if nb[i]: Q[i] = P[i] + (P[nb[i]].mean(0) - P[i]) * w[i] * 0.6
+        # (the loop stays level; a boundary's mean lies inward of it: only its height is held, and
+        # its radius kept)
+        r_ = np.hypot(P[fixed, 0] - CXN[0], P[fixed, 2]); q_ = np.hypot(Q[fixed, 0] - CXN[0], Q[fixed, 2])
+        Q[fixed, 0] = CXN[0] + (Q[fixed, 0] - CXN[0]) * r_ / q_; Q[fixed, 2] *= r_ / q_
+        Q[fixed, 1] = yf
+        P = Q
+    return P
 
 
 def b64(a, dtype):
@@ -290,9 +368,10 @@ def b64(a, dtype):
 # the nape's curve from the neck's column to the occiput (head_tail.make_rings) starts a cm lower than
 # for MakeHuman's heads: these stand further back behind the neck (the woman's 6 cm, the child's 7)
 NAPE = (2.0, 4.5)
-Y_CUT = 1.5     # the mesh's neck is cut here (the man's; over the shoulders), the rings' tube below
+Y_CUT = 1.0     # the mesh's neck is cut here (the man's; over the shoulders), the rings' tube below
 os.makedirs(OUT, exist_ok=True)
 keep_v = None
+CXN = [0.0]
 for body in ("male", "female", "child"):
     if body == "child":
         # the man's and the woman's heads half and half (set on their eyes), in a child's proportions
@@ -346,38 +425,39 @@ for body in ("male", "female", "child"):
         tris = tris_s
         # the mesh above the neck's cut (the male's: the same faces for every body), its lower edge
         # as one loop, and under it a tube down the rings
-        keep_f = (Xc[:, 1] >= Y_CUT)[tris].all(1)
+        keep_f = (Xc[:, 1] >= Y_CUT - 1e-6)[tris].all(1)
+        while True:
+            edges = {}
+            for f in tris[keep_f]:
+                for a_, b_ in ((f[0], f[1]), (f[1], f[2]), (f[2], f[0])):
+                    edges[(a_, b_)] = edges.get((a_, b_), 0) + 1
+            low = {(a_, b_) for (a_, b_) in edges if (b_, a_) not in edges and max(Xc[a_, 1], Xc[b_, 1]) < Y_CUT + 1.5}
+            # (a triangle with all its corners on the edge lies flat once the edge is laid level, and
+            # a turning jaw flips it: left out, its inner edge becomes the loop's)
+            on = np.zeros(len(Xc), bool); on[[a_ for a_, _ in low]] = True
+            flat = keep_f & on[tris].all(1)
+            if not flat.any(): break
+            keep_f &= ~flat
         keep_v = np.unique(tris[keep_f])
         remap = np.full(len(Xc), -1); remap[keep_v] = np.arange(len(keep_v))
         faces = remap[tris[keep_f]]
-        edges = {}
-        for f in faces:
-            for a_, b_ in ((f[0], f[1]), (f[1], f[2]), (f[2], f[0])):
-                edges[(a_, b_)] = edges.get((a_, b_), 0) + 1
-        Pk = Xc[keep_v]
-        low = {(a_, b_) for (a_, b_) in edges if (b_, a_) not in edges and max(Pk[a_, 1], Pk[b_, 1]) < Y_CUT + 1.5}
+        low = {(remap[a_], remap[b_]) for a_, b_ in low}
         nxt = dict(low)
         loop = [next(iter(nxt))]
         while nxt[loop[-1]] != loop[0]: loop.append(nxt[loop[-1]])
         assert len(loop) == len(low), (len(loop), len(low))
         NJ = int(np.ceil((Y_CUT - Y[0]) / 0.45))
         nv, L = len(keep_v), len(loop)
-        col = lambda i, j: loop[i] if j == 0 else nv + (j - 1) * L + i
-        tube = []
-        for i in range(L):
-            i2 = (i + 1) % L                                    # the edge loop[i] -> loop[i2], as the mesh runs it
-            for j in range(NJ):
-                a0, b0, a1, b1 = col(i, j), col(i2, j), col(i, j + 1), col(i2, j + 1)
-                tube += [[b0, a0, a1], [b0, a1, b1]]
-        faces = np.r_[faces, np.array(tube)]
+        head_faces = faces
+        faces = np.r_[faces, neck_quads(loop, NJ, nv)]
         json.dump({"note": "triangles of the default heads' skin (tools/head/hbm-head.py); vertices per body in heads/<body>.json mesh",
                    "n": int(nv + NJ * L), "tris": b64(faces, "<u2")}, open(os.path.join(OUT, "mesh.json"), "w"))
         print("mesh", nv + NJ * L, "vertices", len(faces), "triangles; neck loop", L, "x", NJ)
     Pk = Xc[keep_v].copy()
-    # (the cut's edge runs along the mesh's triangles, up and down: laid level, or the tube under it
-    # starts with a saw's teeth)
-    Pk[loop, 1] = Pk[loop, 1].min()
-    P = np.r_[Pk, neck_tube(Pk, faces, Y, Rn, CX, PHI, loop, NJ)]
+    Pk = ease_loop(Pk, loop, CX, Y_CUT)
+    CXN[0] = CX
+    Pk = smooth_neck(Pk, head_faces, Y_CUT + 1.5, Y_CUT + 3.5, 24, loop)
+    P = np.r_[Pk, neck_tube(Pk, loop, Y, Rn, CX, PHI, NJ)]
     form["mesh"] = b64(np.round(P * 100), "<i2")
     json.dump(form, open(os.path.join(OUT, f"{body}.json"), "w"))
     print(body, "eye", E.round(2), "eyeR", form["eyeR"])

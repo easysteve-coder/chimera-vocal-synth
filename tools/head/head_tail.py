@@ -24,9 +24,11 @@ def fill_inside(r, NA):
 
 def make_rings(X, tris, E, NA=97, DY=0.25, NAPE=(3.0, 4.5)):
     """half-rings by height (Y, R about x = CX) of the skin X[tris] in the model frame (cm), its eyes at E;
-    also R as it was with the ears taken out, before the neck, nape and jaw were reshaped (Re), and with
-    the neck and nape reshaped but not yet the chin's underside (Rn), so a mesh can follow the edits it
-    needs (hbm-head.py: a mesh keeps its own chin; the slope under it is for the rig's coarse grid)"""
+    also R as it was with the ears taken out, before the neck and nape were reshaped (Re), and with them
+    reshaped but not yet closed and smoothed (Rn), so a mesh can follow the edits it needs. The chin's
+    underside is the mesh's own: the rule that kept it no flatter than 1.5 in 1 (and eased it into the
+    throat) for the rig's grid is gone, since the rig eases each point's share of the head's turn
+    under the lips (src/rig/head.ts) and a mesh's jaw weight runs along its surface (anatomy3d.ts)."""
     import numpy as np
     from scipy.ndimage import gaussian_filter1d, minimum_filter1d, maximum_filter1d, grey_closing
     PHI = np.linspace(0, np.pi, NA)
@@ -110,15 +112,6 @@ def make_rings(X, tris, E, NA=97, DY=0.25, NAPE=(3.0, 4.5)):
         H = (2*u**3 - 3*u**2 + 1) * R[ia] + (u**3 - 2*u**2 + u) * L * m0 + (-2*u**3 + 3*u**2) * R[ib] + (u**3 - u**2) * L * m1
         R[i] = R[i] + (H - R[i]) * wa
     Rn = R.copy()
-    # under the jaw, in front, the skin falls from the jaw's edge to the neck no flatter than 1.5 in 1 (a
-    # soft slope, not the mesh's near-shelf, which folds the rig's skin when the head turns, tests/rig.test.ts)
-    front_ = np.cos(PHI) < 0
-    for i in range(len(Y) - 2, -1, -1):
-        if 0.0 <= Y[i] <= 5.0: R[i] = np.where(front_, np.maximum(R[i], R[i + 1] - 1.5 * DY), R[i])
-    # the chin's underside eased into the throat: the mesh's is almost a shelf there, which folds when the
-    # jaw opens wide (tests/rig.test.ts); smoothed up and down in front, between 1 and 4.5 cm
-    band = np.clip(np.minimum(Y - 0.5, 4.8 - Y) / 1.0, 0, 1)[:, None] * np.clip(-np.cos(PHI), 0, 1)[None, :] ** 0.5
-    R = R + (gaussian_filter1d(R, 5.0, axis=0, mode="nearest") - R) * band
     # small pits anywhere off the face (the mesh's folds, cut ends) closed: a grey closing 5 x 5
     # (not over the vault's last 4 cm: past the top the rows are empty, and a closing would carry the
     # rows under them up into a flat lid)
