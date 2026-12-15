@@ -22,6 +22,116 @@ def fill_inside(r, NA):
     return o, cov
 
 
+def make_rings(X, tris, E, NA=97, DY=0.25, NAPE=(3.0, 4.5)):
+    """half-rings by height (Y, R about x = CX) of the skin X[tris] in the model frame (cm), its eyes at E;
+    also R as it was with the ears taken out, before the neck, nape and jaw were reshaped (Re), and with
+    the neck and nape reshaped but not yet the chin's underside (Rn), so a mesh can follow the edits it
+    needs (hbm-head.py: a mesh keeps its own chin; the slope under it is for the rig's coarse grid)"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter1d, minimum_filter1d, maximum_filter1d, grey_closing
+    PHI = np.linspace(0, np.pi, NA)
+    # ---- the skin's faces (the body group), cut by planes y = const into half-rings
+    T = X[tris]                                                            # (n, 3, 3)
+    keep = (T[:, :, 1].max(1) > -8) & (np.abs(T[:, :, 2]).max(1) < 13) & (T[:, :, 0].min(1) > -24)
+    T = T[keep]
+    top = X[np.unique(tris), 1].max()
+    Y = np.round(np.arange(-4.6, top - 0.1 + 1e-9, DY), 3)
+    CX = -2.8                                   # the same for every body, so their rings blend
+    R = np.full((len(Y), NA), np.nan)
+    for i, y in enumerate(Y):
+        ys = T[:, :, 1]; above = ys > y
+        cut = above.any(1) & ~above.all(1)
+        pts = []
+        for tri, ab in zip(T[cut], above[cut]):
+            ps = []
+            for j in range(3):
+                p, q = tri[j], tri[(j + 1) % 3]
+                if (p[1] > y) != (q[1] > y):
+                    t = (y - p[1]) / (q[1] - p[1]); ps.append(p + t * (q - p))
+            if len(ps) == 2:
+                for u in np.linspace(0, 1, 6): pts.append(ps[0] + u * (ps[1] - ps[0]))
+        if not pts: continue
+        pts = np.array(pts)
+        r, _ = fill_inside(bins(np.c_[pts[:, 0], pts[:, 2]], CX, NA), NA)
+        R[i] = r
+    # the ears out (the app draws its own): an opening across angles on the sides over the ears' heights
+    # (the ears' heights: from the eye's up a little to the nose's base and on; head-relative, so any body)
+    ey0, ey1 = E[1] - 9.2, E[1] + 1.1
+    print(f"ears y {ey0:.1f}..{ey1:.1f}")
+    R = np.nan_to_num(R, nan=0.0)
+    sector = (PHI > np.radians(25)) & (PHI < np.radians(125))
+    Ro = maximum_filter1d(minimum_filter1d(R, 24, axis=1, mode="nearest"), 24, axis=1, mode="nearest")
+    fade = np.clip(np.minimum(Y - ey0, ey1 - Y) / 1.0, 0, 1)[:, None] * sector[None, :]
+    R = R + (np.minimum(R, Ro) - R) * fade
+    # (and what the ears leave -- the pits behind them and under the lobes -- closed, then smoothed up and down)
+    Rc = minimum_filter1d(maximum_filter1d(R, 9, axis=1, mode="nearest"), 9, axis=1, mode="nearest")
+    Rc = np.maximum(Rc, minimum_filter1d(maximum_filter1d(R, 9, axis=0, mode="nearest"), 9, axis=0, mode="nearest"))
+    R = R + (Rc - R) * fade
+    R = R + (gaussian_filter1d(R, 2.5, axis=0, mode="nearest") - R) * fade
+    Re = R.copy()
+    # the neck: the mesh's leans forward from its shoulders (stood upright here, its back would run out
+    # ~2.5 cm behind the template's spine), so under the head it is a column instead -- elliptic, from the
+    # throat over the template's larynx to its nape, as wide as the head's
+    # narrowest under the ears -- reached under the chin in front and from the occiput down behind
+    # (front and back as the template's neck: profile.ts's outline, so the body's rim meets what it did)
+    def neck_ring(y):
+        xf_ = float(np.interp(y, [-4.6, -1.5, 0.4, 1.7], [2.3, 2.38, 2.52, 3.0]))
+        xb_ = float(np.interp(y, [-4.6, 0.0, 4.0, 7.5], [-8.9, -8.7, -8.55, -8.35]))
+        t_ = np.linspace(0, np.pi, 721)
+        r_, _ = fill_inside(bins(np.c_[(xf_ + xb_) / 2 - (xf_ - xb_) / 2 * np.cos(t_), wN * np.sin(t_)], CX, NA), NA)
+        return r_
+    j45 = int(np.argmin(np.abs(Y - 4.5)))
+    wN = 0.95 * float((R[j45] * np.sin(PHI)).max())
+    back = np.cos(PHI) > 0
+    ss = lambda a_, b_, x: (lambda u: u * u * (3 - 2 * u))(np.clip((x - a_) / (b_ - a_), 0, 1))
+    for i in range(len(Y)):
+        w = np.where(back, 1 - ss(3.5, 7.0, Y[i]), 1 - ss(0.8, 2.2, Y[i]))   # behind from the occiput down; in front under the chin
+        if w.max() > 0: R[i] = R[i] + (neck_ring(min(Y[i], 7.5)) - R[i]) * w
+        # (and under the jaw, in front, no hollow inside the neck's column: the skin runs from it to the jaw's edge)
+        if 0.8 <= Y[i] <= 4.5: R[i] = np.where(back, R[i], np.maximum(R[i], neck_ring(Y[i]) * (1 - ss(3.5, 4.5, Y[i])) + R[i] * ss(3.5, 4.5, Y[i])))
+    # the nape: behind, the column's top bridged to the occiput's underside by one smooth curve per angle
+    # (a monotone cubic in height, its ends' slopes kept). Left to the mesh, its nape stays where its
+    # forward-leaning neck put it, ~2 cm behind the column: a ledge over the column and a hump on it.
+    # From the column's top (NAPE[0], 3 by default) to under the occiput (head-relative: NAPE[1], 4.5,
+    # below the eyes), fading out
+    # towards the sides (the jaw's angle and under the ears keep the mesh's).
+    ia, ib = int(np.argmin(np.abs(Y - NAPE[0]))), int(np.argmin(np.abs(Y - (E[1] - NAPE[1]))))
+    L = Y[ib] - Y[ia]
+    m0 = (R[ia + 1] - R[ia - 1]) / (2 * DY); m1 = (R[ib + 1] - R[ib - 1]) / (2 * DY)
+    d = (R[ib] - R[ia]) / L
+    # (Fritsch-Carlson: no overshoot, so no new hump or hollow of its own)
+    dd = np.where(np.abs(d) < 1e-9, 1e-9, d)
+    m0 = np.where(m0 / dd < 0, 0, m0); m1 = np.where(m1 / dd < 0, 0, m1)
+    tau = np.minimum(1, 3 / np.maximum(np.hypot(m0 / dd, m1 / dd), 1e-9))
+    m0, m1 = m0 * tau, m1 * tau
+    wa = 1 - ss(np.radians(50), np.radians(85), PHI)
+    for i in range(ia + 1, ib):
+        u = (Y[i] - Y[ia]) / L
+        H = (2*u**3 - 3*u**2 + 1) * R[ia] + (u**3 - 2*u**2 + u) * L * m0 + (-2*u**3 + 3*u**2) * R[ib] + (u**3 - u**2) * L * m1
+        R[i] = R[i] + (H - R[i]) * wa
+    Rn = R.copy()
+    # under the jaw, in front, the skin falls from the jaw's edge to the neck no flatter than 1.5 in 1 (a
+    # soft slope, not the mesh's near-shelf, which folds the rig's skin when the head turns, tests/rig.test.ts)
+    front_ = np.cos(PHI) < 0
+    for i in range(len(Y) - 2, -1, -1):
+        if 0.0 <= Y[i] <= 5.0: R[i] = np.where(front_, np.maximum(R[i], R[i + 1] - 1.5 * DY), R[i])
+    # the chin's underside eased into the throat: the mesh's is almost a shelf there, which folds when the
+    # jaw opens wide (tests/rig.test.ts); smoothed up and down in front, between 1 and 4.5 cm
+    band = np.clip(np.minimum(Y - 0.5, 4.8 - Y) / 1.0, 0, 1)[:, None] * np.clip(-np.cos(PHI), 0, 1)[None, :] ** 0.5
+    R = R + (gaussian_filter1d(R, 5.0, axis=0, mode="nearest") - R) * band
+    # small pits anywhere off the face (the mesh's folds, cut ends) closed: a grey closing 5 x 5
+    # (not over the vault's last 4 cm: past the top the rows are empty, and a closing would carry the
+    # rows under them up into a flat lid)
+    off = (PHI < np.radians(150))[None, :] & (Y < top - 4)[:, None]
+    R = np.where(off, grey_closing(R, size=(5, 5), mode="nearest"), R)
+    alive = R.min(1) > 0.15
+    i1 = int(np.max(np.where(alive)[0]))
+    Y, R, Re, Rn = Y[:i1 + 1], R[:i1 + 1], Re[:i1 + 1], Rn[:i1 + 1]
+    R = gaussian_filter1d(gaussian_filter1d(R, 0.6, axis=0, mode="nearest"), 0.6, axis=1, mode="nearest")
+    print("rows", len(Y), "y", Y[0], Y[-1], "axis", CX, "neck half-width", round(wN, 2))
+    return Y, R, Re, Rn, CX, PHI
+
+
 def finish(Y, R, CX, NA, DY, PHI, EYE, M, note, body="male"):
     bins_ = lambda xz: bins(xz, CX, NA)
     fill = lambda r: fill_inside(r, NA)
