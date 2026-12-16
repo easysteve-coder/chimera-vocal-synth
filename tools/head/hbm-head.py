@@ -7,7 +7,7 @@
 # template's (upright), and
 #   - cut into half-rings by height (head_tail.make_rings: the plate's lines, the rig, the parts inside);
 #   - kept as a mesh (the shaded skin; multires level 1, ~16k points), following the rings at the nape,
-#     cut at the neck over a tube down the rings, and cut clean round the app's lips' patch.
+#     cut at the neck over a tube down the rings (the face whole: the app cuts out the lips).
 #   usage: blender ... --python hbm-export.py -- HBM_DIR 1   (the bodies at multires level 1)
 #          python -I hbm-head.py HBM_DIR template-rest.json OUT_DIR
 # writes OUT_DIR/{male,female,child}.json (each body's rings, warp and vertex positions) and
@@ -214,61 +214,6 @@ def conform(X, Y, R, Re, CX, PHI, E):
     return out
 
 
-def onto_rings_at_mouth(X, Y, R, CX, PHI):
-    """round the mouth's hole, the skin laid onto the rings: the lips' patch filling the hole runs out
-    onto the rings' surface (anatomy3d.ts lipPatch, `seam`), so the mesh's edge meets it there (fading
-    out within 0.4 cm above and below, 0.8 to the sides; under the nose the rings stand ahead of the
-    mesh by its nostrils)"""
-    lo, hi = M["lowerLip"][-1][1], M["upperLip"][-1][1]
-    y, z = X[:, 1], np.abs(X[:, 2])
-    # (all the way out to where the patch's sides end on the skin, 3.4: anatomy3d.ts lipSurface
-    # `reach`; the patch lay over a skin 1-2 mm off it there, its rectangle showing)
-    w = (1 - ss(0, 0.4, y - hi)) * (1 - ss(0, 0.4, lo - y)) * (1 - ss(3.4, 4.2, z)) * (X[:, 0] > 1.0)
-    dx = X[:, 0] - CX
-    ph = np.arctan2(z, -dx); r = np.hypot(dx, z)
-    k = (r + (ring_r(R, Y, PHI, y, ph) - r) * w) / np.maximum(r, 1e-9)
-    out = X.copy()
-    out[:, 0] = CX + dx * k
-    out[:, 2] = X[:, 2] * k
-    return out
-
-
-def split(X, tris, axis, c, near):
-    """the triangles cut along the plane X[:, axis] = c where `near` (a test on a triangle's points)
-    holds: new points on the edges it crosses (as (a, b) pairs, so every body puts its own there)"""
-    g = X[:, axis] - c
-    out, new, edge = [], [], {}
-    def mid(a_, b_):
-        key = (min(a_, b_), max(a_, b_))
-        if key not in edge:
-            edge[key] = len(X) + len(new); new.append(key)
-        return edge[key]
-    for t in tris:
-        s_ = np.sign(g[t])
-        if not near(X[t]) or not ((s_ > 0).any() and (s_ < 0).any()):
-            out.append(t); continue
-        sides = ([], [])
-        for i in range(3):
-            a_, b_ = t[i], t[(i + 1) % 3]
-            if s_[i] >= 0: sides[0].append(a_)
-            if s_[i] <= 0: sides[1].append(a_)
-            if s_[i] * s_[(i + 1) % 3] < 0:
-                m_ = mid(a_, b_); sides[0].append(m_); sides[1].append(m_)
-        for poly in sides:
-            for i in range(1, len(poly) - 1): out.append([poly[0], poly[i], poly[i + 1]])
-    return np.array(out), new
-
-
-def with_splits(X, splits):
-    """X with the points the cuts added, on each cut's plane as this body's edges cross it"""
-    for axis, c, new in splits:
-        a_, b_ = np.array(new).T
-        ga, gb = X[a_, axis] - c, X[b_, axis] - c
-        t = np.clip(ga / np.where(np.abs(ga - gb) < 1e-12, 1e-12, ga - gb), 0, 1)[:, None]
-        X = np.r_[X, X[a_] + t * (X[b_] - X[a_])]
-    return X
-
-
 def loop_angle(P, CX):
     """the angle round the neck's axis, unwrapped along the loop, and the direction it runs"""
     th = np.unwrap(np.arctan2(P[:, 2], P[:, 0] - CX))
@@ -291,7 +236,7 @@ def neck_quads(loop, NJ, nv):
 
 def neck_tube(P, loop, Y, R, CX, PHI, NJ):
     """the tube's points under the mesh's cut: NJ rows down the rings to the neck's foot, one under
-    each of the loop's points, evened out round the neck over the first rows; over the first 2 cm
+    each of the loop's points, evened out round the neck over the first rows; over TUBE_EASE
     from the loop's radius and slope on (the mesh's, by angle) onto the rings' column"""
     th, sg = loop_angle(P[loop], CX)
     L = len(loop)
@@ -318,7 +263,7 @@ def neck_tube(P, loop, Y, R, CX, PHI, NJ):
         rt = rr(t)
         ph = np.arctan2(np.abs(np.sin(t)), -np.cos(t)); zs = np.where(np.sin(t) < 0, -1.0, 1.0)
         y = np.full(L, y0 + (Y[0] - y0) * j / NJ)
-        r = rt - dr * (y0 - y) + (ring_r(R, Y, PHI, y, ph) - rt + dr * (y0 - y)) * ss(0, 2.0, y0 - y)
+        r = rt - dr * (y0 - y) + (ring_r(R, Y, PHI, y, ph) - rt + dr * (y0 - y)) * ss(0, TUBE_EASE, y0 - y)
         out.append(np.c_[CX - r * np.cos(ph), y, zs * r * np.sin(ph)])
     return np.concatenate(out)
 
@@ -368,6 +313,8 @@ def b64(a, dtype):
 # the nape's curve from the neck's column to the occiput (head_tail.make_rings) starts a cm lower than
 # for MakeHuman's heads: these stand further back behind the neck (the woman's 6 cm, the child's 7)
 NAPE = (2.0, 4.5)
+TUBE_EASE = 5.0   # the tube eases from the mesh's neck onto the rings' column over this (a woman's and a child's neck,
+                  # narrower than the column, stepped out onto it in a ring when it took 2 cm)
 Y_CUT = 1.0     # the mesh's neck is cut here (the man's; over the shoulders), the rings' tube below
 os.makedirs(OUT, exist_ok=True)
 keep_v = None
@@ -394,7 +341,8 @@ for body in ("male", "female", "child"):
                   f"Blender Studio Human Base Meshes v1.4.1, realistic {'male and female averaged, in a child' + chr(39) + 's proportions' if body == 'child' else body} (CC0, blender.org); tools/head/hbm-head.py", body)
     # over the mouth the rings are the lip-free base: the app draws its own lips there, and these
     # heads' sculpted lips (0.6 cm proud) in the rings folded the rig's grid round a pursed child's mouth
-    # (tests/rig.test.ts); the mesh keeps its lips, cut out under the app's
+    # (tests/rig.test.ts); the mesh keeps its whole face, lips and all (anatomy3d.ts cuts out the
+    # vermilion under the app's lips and moves the skin round it with them)
     for key, row in form["rings"]["bare"].items():
         i = int(round((float(key) - Y[0]) / DY))
         form["rings"]["r"][i] = row; R[i] = row
@@ -409,20 +357,6 @@ for body in ("male", "female", "child"):
     print(body, "ear", form["ear"], ear.sum(), "points")
     Xc = conform(X, Y, Rn, Re, CX, PHI, E)
     if keep_v is None:
-        # the mouth's hole (anatomy3d.ts: the lips' patch fills it, y between the lips' ends, |z| < 3)
-        # cut clean along its edges, so the triangles left out leave exactly it
-        lo, hi = M["lowerLip"][-1][1], M["upperLip"][-1][1]
-        splits, tris_s, Xs = [], tris, Xc
-        for axis, c, near in ((1, hi, lambda P: (P[:, 0] > 1).all() & (np.abs(P[:, 2]) < 4).all()),
-                              (1, lo, lambda P: (P[:, 0] > 1).all() & (np.abs(P[:, 2]) < 4).all()),
-                              (2, 3.0, lambda P: (P[:, 0] > 1).all() & (P[:, 1] > lo - 1).all() & (P[:, 1] < hi + 1).all()),
-                              (2, -3.0, lambda P: (P[:, 0] > 1).all() & (P[:, 1] > lo - 1).all() & (P[:, 1] < hi + 1).all())):
-            tris_s, new = split(Xs, tris_s, axis, c, near)
-            splits.append((axis, c, new)); Xs = with_splits(Xs, [splits[-1]])
-        print("mouth cut:", sum(len(n) for _, _, n in splits), "points added")
-    Xc = onto_rings_at_mouth(with_splits(Xc, splits), Y, R, CX, PHI)
-    if keep_v is None:
-        tris = tris_s
         # the mesh above the neck's cut (the male's: the same faces for every body), its lower edge
         # as one loop, and under it a tube down the rings
         keep_f = (Xc[:, 1] >= Y_CUT - 1e-6)[tris].all(1)
