@@ -130,6 +130,8 @@ Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md). Agents: see [AGENTS.md](AG
 ## License
 
 [MIT](LICENSE). Bundled third-party files keep their own licenses: the CMU Pronouncing
-Dictionary ([public/data/CMUDICT-LICENSE.txt](public/data/CMUDICT-LICENSE.txt)), the fonts
+Dictionary ([public/data/CMUDICT-LICENSE.txt](public/data/CMUDICT-LICENSE.txt)), the German
+lexicon's sources (the MFA German dictionary, CC BY 4.0, and the Trennmuster wortliste, MIT:
+[public/data/GERMAN-LICENSE.txt](public/data/GERMAN-LICENSE.txt)), the fonts
 ([public/fonts/](public/fonts/)) and the body rig's mesh (CC0, MakeHuman and MPFB2:
 [docs/rig.md](docs/rig.md#provenance)).

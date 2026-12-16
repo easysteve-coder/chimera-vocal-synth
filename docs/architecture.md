@@ -226,6 +226,12 @@ and the commit history actually cite, and says where they cite nothing.
   (experiment 3); the 6 Hz default vibrato rate follows Prame (1994) (experiment 9). The log
   cites more papers for experiments that were reverted; those changes aren't in the engine.
 - **Pronunciation**: the CMU Pronouncing Dictionary (bundled, BSD licence).
+- **German pronunciation** (`phonetics/german_lexicon.rs`, `public/data/german.txt.gz`): the lexicon,
+  its build and its loader are Thomas Graave's (ThomasFG, upstream PR #240). Its sounds come from
+  the Montreal Forced Aligner's German MFA dictionary v3.0.0 (McAuliffe & Sonderegger 2024, CC BY
+  4.0), its syllables and morphology from the Trennmuster wortliste (MIT), its stress from that
+  morphology and Féry (1998), "German word stress in Optimality Theory"
+  ([GERMAN-LICENSE.txt](../public/data/GERMAN-LICENSE.txt), [german.md](german.md)).
 
 ### Standard methods
 

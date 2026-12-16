@@ -10,6 +10,7 @@ pub mod durations;
 pub mod english;
 pub mod finnish;
 pub mod german;
+pub mod german_lexicon;
 pub mod inventory;
 pub mod ipa;
 pub mod japanese;
