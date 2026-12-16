@@ -20,6 +20,7 @@ use super::mandarin::{Mandarin, MandarinLexicon, Pinyin};
 use super::russian::Russian;
 use super::finnish::Finnish;
 use super::german::German;
+use super::german_lexicon::GermanLexicon;
 use super::turkish::Turkish;
 use super::planner::is_vowel;
 use super::{Segment, Syllable};
@@ -354,10 +355,15 @@ pub enum Lang {
 /// lexicon (empty: Han characters are skipped). The one list the app, the wasm engine and the CLI
 /// all read lyrics through, so a new front end can't be missing from one of them.
 pub fn lyrics_in(text: &str, g2p: &impl WordSource, zh: &MandarinLexicon, lang: Lang) -> Vec<Syllable> {
+    lyrics_in_with(text, g2p, zh, &GermanLexicon::new(), lang)
+}
+
+/// [`lyrics_in`] with German words read through the German lexicon (`de`) first.
+pub fn lyrics_in_with(text: &str, g2p: &impl WordSource, zh: &MandarinLexicon, de: &GermanLexicon, lang: Lang) -> Vec<Syllable> {
     let parts: Vec<_> = by_lang_tags(text, lang).into_iter().filter(|(_, t)| !t.trim().is_empty()).collect();
     let mut out = Vec::new();
     for (i, (lang, part)) in parts.iter().enumerate() {
-        let mut syls = lyrics_one(part, g2p, zh, *lang);
+        let mut syls = lyrics_one(part, g2p, zh, de, *lang);
         // a switch of language mid-sentence isn't the end of a phrase; punctuation before it is
         let open = !part.trim_end().ends_with(|c: char| ".,;:!?".contains(c));
         if i + 1 < parts.len() && open {
@@ -414,7 +420,7 @@ pub fn by_lang_tags(text: &str, lang: Lang) -> Vec<(Lang, String)> {
     parts
 }
 
-fn lyrics_one(text: &str, g2p: &impl WordSource, zh: &MandarinLexicon, lang: Lang) -> Vec<Syllable> {
+fn lyrics_one(text: &str, g2p: &impl WordSource, zh: &MandarinLexicon, de: &GermanLexicon, lang: Lang) -> Vec<Syllable> {
     match lang {
         Lang::En => read_lyrics(text, &[&Pinyin, &English(g2p), &Korean, &Russian, &Japanese, &Mandarin(zh)]),
         Lang::Tr => read_lyrics(text, &[&Pinyin, &Turkish, &Korean, &Russian, &Japanese, &Mandarin(zh)]),
@@ -426,7 +432,7 @@ fn lyrics_one(text: &str, g2p: &impl WordSource, zh: &MandarinLexicon, lang: Lan
         }
         Lang::De => {
             let nfc = super::german::normalize_nfc(text);
-            read_lyrics(&nfc, &[&Pinyin, &German, &Korean, &Russian, &Japanese, &Mandarin(zh)])
+            read_lyrics(&nfc, &[&Pinyin, &German(de), &Korean, &Russian, &Japanese, &Mandarin(zh)])
         }
     }
 }
