@@ -228,3 +228,24 @@ fn the_short_i_is_planned_everywhere() {
         assert!(!plan.gestures.is_empty() && plan.end > 0.1, "{segs:?}");
     }
 }
+
+#[test]
+fn rules_for_what_the_lexicon_also_misses() {
+    // dsch at the start is [dʒ]; a diminutive after an umlaut is s + -chen; across a compound d+sch
+    assert_eq!(w("Dschungel"), "dʒʊ̠ŋɛl");
+    assert_eq!(w("Häuschen"), "hɔɪsçɛn");
+    assert_eq!(w("Handschuh"), "hɑntʃu̝");
+    // b d g before l r open the next syllable after a consonant too, not before -lich or after ab-
+    assert_eq!(w("Augenblick"), "ʔɑ̠ʊ̠gɛnblɪ̈k");
+    assert_eq!(w("endlich"), "ʔɛntlɪ̈ç");
+    // n and g are two sounds after un- and ein-
+    assert_eq!(w("Unglück"), "ʔʊ̠ngløk");
+    // an unstressed last vowel, and one before the stress, is short but tense
+    let china = word("China");
+    assert_eq!((china[3].ipa.as_str(), china[3].length), ("ɑ", None));
+    let musik = word("Musik");
+    assert_eq!((musik[1].ipa.as_str(), musik[1].length), ("u̝", None));
+    // the last parts of compounds and suffixes with a long vowel
+    let dienstag = word("Dienstag");
+    assert_eq!((dienstag[5].ipa.as_str(), dienstag[5].length), ("ɑ", Some(1.5)));
+}

@@ -355,7 +355,23 @@ fn is_long(w: &[char], v: &Nuc, next: Option<usize>, stressed: bool, capital: bo
     if next.is_some() {
         return true;
     }
-    stressed && !(SHORT_WORDS.contains(&word.as_str()) && !(capital && word == "weg"))
+    stressed && !(SHORT_WORDS.contains(&word.as_str()) && !(capital && word == "weg")) || long_head(w)
+}
+
+/// The last parts of compounds and the suffixes with a long vowel, unstressed in the word
+/// (`Diens-tag`, `Nach-bar`, `Wachs-tum`, `Schick-sal`, `lang-sam`, `Bahn-hof`), after a consonant
+/// (`Wachstum`, not `Datum`).
+#[rustfmt::skip]
+const LONG_HEADS: &[&str] = &[
+    "tag", "bar", "tum", "sal", "sam", "mal", "hof", "rat", "rad", "tal", "tor", "zug", "weg", "los", "gut",
+];
+
+fn long_head(w: &[char]) -> bool {
+    let word: String = w.iter().collect();
+    LONG_HEADS.iter().any(|h| {
+        let n = h.chars().count();
+        word.ends_with(h) && w.len() > n + 1 && !is_vowel_letter(w[w.len() - n - 1])
+    })
 }
 
 // ---------------------------------------------------------------- sounds
@@ -384,7 +400,7 @@ fn voiceless(ipa: &str) -> bool {
 
 /// The consonant letters `w[a..b]` after the vowel `prev` (None: the word's start) and before a
 /// vowel (`next_vowel`) or the word's end, as sounds. A silent h or a vocalised r marks `prev`.
-fn consonants(w: &[char], a: usize, b: usize, mut prev: Option<&mut Nuc>, next_vowel: bool, bounds: &[usize], nth: usize) -> Vec<Phone> {
+fn consonants(w: &[char], a: usize, b: usize, mut prev: Option<&mut Nuc>, next_vowel: bool, bounds: &[usize], nth: usize, capital: bool) -> Vec<Phone> {
     let mut out: Vec<Phone> = Vec::new();
     let at = |k: usize, s: &str| s.chars().enumerate().all(|(o, c)| k + o < b && w[k + o] == c);
     let push = |out: &mut Vec<Phone>, ipa: &str, letter: usize| out.push(Phone { ipa: ipa.to_string(), vowel: None, long: false, letter });
@@ -397,7 +413,16 @@ fn consonants(w: &[char], a: usize, b: usize, mut prev: Option<&mut Nuc>, next_v
     while j < b {
         let c = w[j];
         let morph_start = j == 0 || bounds.contains(&j);
-        if at(j, "sch") {
+        let umlaut_before = prev.as_ref().is_some_and(|v| matches!(v.kind, Kind::Mono('ä' | 'ö' | 'ü') | Kind::Diph("ɔɪ")) && w[v.a] != 'e');
+        if j == 0 && at(j, "dsch") {
+            push(&mut out, "dʒ", j);
+            j += 4;
+        } else if at(j, "sch") && j == a && umlaut_before && capital && j + 5 == w.len() && w[j + 3..] == ['e', 'n'] {
+            // a diminutive's s and -chen (`Häus-chen`, `Rös-chen`), not sch
+            push(&mut out, "s", j);
+            push(&mut out, "ç", j + 1);
+            j += 3;
+        } else if at(j, "sch") {
             push(&mut out, "ʃ", j);
             j += 3;
         } else if at(j, "chs") {
@@ -489,9 +514,13 @@ fn consonants(w: &[char], a: usize, b: usize, mut prev: Option<&mut Nuc>, next_v
                 }
                 'b' | 'd' | 'g' => {
                     let end = j + 1 == b && !next_vowel;
-                    // before a consonant the stop closes its syllable, except b d g + l r straight
-                    // after a vowel (`Adler`, `neblig`)
-                    let closes = j + 1 < b && !(j == a && matches!(w[j + 1], 'l' | 'r'));
+                    // before a consonant the stop closes its syllable, except b d g + l r, which
+                    // open the next (`Adler`, `neblig`, `Augen-blick`, `zer-brechen`), but not
+                    // before the suffixes `-lich -ling -lein -los` or after `ab-` (`end-lich`,
+                    // `ab-legen`)
+                    let suffix = ["lich", "ling", "lein", "los"].iter().any(|s| at_word(w, j + 1, s));
+                    let separable = SEPARABLE.iter().any(|sp| sp.chars().count() == j + 1 && w.len() > j + 2 && w.starts_with(&sp.chars().collect::<Vec<_>>()));
+                    let closes = j + 1 < b && !(matches!(w[j + 1], 'l' | 'r') && !suffix && !separable);
                     let ipa = if end || closes {
                         if c == 'g' && after_i && j == a && nth > 0 { "ç" } else { ["p", "t", "k"]["bdg".find(c).unwrap_or(0)] }
                     } else {
@@ -523,7 +552,9 @@ fn consonants(w: &[char], a: usize, b: usize, mut prev: Option<&mut Nuc>, next_v
 /// after an unstressed e before g + vowel, l or r, a compound's first part (`Ta-schen-geld`,
 /// `Mor-gen-grau-en`; `En-gel` and `sin-gen` keep [ŋ]).
 fn split_ng(w: &[char], j: usize, bounds: &[usize], nth: usize) -> bool {
-    bounds.contains(&(j + 1)) || (j > 0 && w[j - 1] == 'e' && nth > 0 && w.get(j + 2).is_some_and(|c| is_vowel_letter(*c) || matches!(c, 'l' | 'r')))
+    // after un- and ein- (`Un-glück`, `ein-geben`)
+    let prefix = (j == 1 && w[0] == 'u') || (j == 2 && w[..2] == ['e', 'i']);
+    prefix || bounds.contains(&(j + 1)) || (j > 0 && w[j - 1] == 'e' && nth > 0 && w.get(j + 2).is_some_and(|c| is_vowel_letter(*c) || matches!(c, 'l' | 'r')))
 }
 
 fn at_word(w: &[char], k: usize, s: &str) -> bool {
@@ -596,7 +627,7 @@ fn parse(typed: &str) -> Parsed {
         let end = nucs.get(k).map_or(w.len(), |v| v.a);
         let has_next = k < nucs.len();
         let prev = if k == 0 { None } else { Some(&mut nucs[k - 1]) };
-        runs.push(consonants(w, start, end, prev, has_next, &bounds, k.saturating_sub(1)));
+        runs.push(consonants(w, start, end, prev, has_next, &bounds, k.saturating_sub(1), capital));
         start = nucs.get(k).map_or(w.len(), |v| v.b);
     }
     let mut phones: Vec<Phone> = Vec::with_capacity(w.len() + 2);
@@ -612,15 +643,22 @@ fn parse(typed: &str) -> Parsed {
         }
         let next = nucs.get(k + 1).map(|n| n.a);
         let is_stressed = k == stress;
-        let long = is_long(w, v, next, is_stressed, capital);
+        // before the stress a single vowel in an open syllable is short (`Mu-sik`, `Ho-tel`, `Na-tion`)
+        let pretonic = k < stress && matches!(v.kind, Kind::Mono(_)) && !v.h_long && !long_by_list(w, v);
+        // a word's last vowel is long only stressed (`Chi-na`, `So-fa`; `zu`, `da`)
+        let final_open = next.is_none() && v.b == w.len() && !is_stressed;
+        // both keep the long vowel's tense quality (`Mu-sik` [u], `Ta-xi` [i])
+        let tense = is_long(w, v, next, is_stressed, capital);
+        let long = tense && !pretonic && !final_open;
         let in_prefix = prefix.is_some_and(|p| v.b <= p) || inner.is_some_and(|(a, b)| v.a >= a && v.b <= b);
         let tail: String = w[v.b..].iter().collect();
         let reduced = v.kind == Kind::Mono('e') && !is_stressed && !v.h_long && (in_prefix || (k > 0 && (REDUCING_TAILS.contains(&tail.as_str()) || (open_inside(w, v, next) && !root_after(w, v)) || closed_inside(w, v))));
         let long = !reduced && (long || matches!(v.kind, Kind::Long(_)));
+        let tense = !reduced && (tense || matches!(v.kind, Kind::Long(_)));
         // after a short vowel and before a consonant, r is the consonant [ʁ], as it is sung (`Berg`
         // [bɛʁk], `Herz`, `Wort`): vocalised, its [ɐ] off-glide made the vowel sound rounded
         let r_at = v.r_vocal.then(|| (v.b..w.len()).find(|&i| w[i] == 'r')).flatten();
-        let r_consonant = !reduced && !long && matches!(v.kind, Kind::Mono(_)) && r_at.is_some_and(|i| {
+        let r_consonant = !reduced && !tense && matches!(v.kind, Kind::Mono(_)) && r_at.is_some_and(|i| {
             let after = (i..w.len()).find(|&j| w[j] != 'r');
             after.is_some_and(|j| !is_vowel_letter(w[j]))
         });
@@ -632,7 +670,7 @@ fn parse(typed: &str) -> Parsed {
             match v.kind {
                 Kind::Diph(d) => d.to_string(),
                 Kind::Long(c) | Kind::Mono(c) => {
-                    let base = mono_ipa(c, long);
+                    let base = mono_ipa(c, tense);
                     // a long a and its r are one long a (`klar`, `war`)
                     if v.r_vocal && !r_consonant && base != "ɑ" { format!("{base}ɐ") } else { base.to_string() }
                 }
