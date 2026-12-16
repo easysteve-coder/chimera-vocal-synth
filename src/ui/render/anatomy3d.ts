@@ -354,7 +354,7 @@ interface Rest {
 interface SurfaceSet {
   fixed: [SurfacePart, MeshData][];
   jaw: [SurfacePart, MeshData][];
-  skin: { data: MeshData; rest: Float32Array; w: Float32Array; c: Float32Array; follow?: LipFollow };
+  skin: { data: MeshData; rest: Float32Array; w: Float32Array; c: Float32Array; follow?: MouthRing };
 }
 
 /** the lips' patch for a frame: its points, the opening's half-width, the patch's, and whether
@@ -409,27 +409,26 @@ function lipPatchOf(rest: Pick<Rest, "head" | "condyle" | "lipHalf">, model: Voi
   return { pt, Wm, Wl, open };
 }
 
-
-/**
- * A skin mesh's points round the lips, carried by the lips' patch: each one's place on the patch at
- * rest (upper or lower lip, t, z) and how far it stands off it there (d, rest pose), and how much of
- * the patch's move it takes (wf: all of it, out to the patch's far edge and sides, where the patch
- * runs onto the skin's own move). bH: the rest vermilion's border there (t), where the mesh is cut.
- */
-interface LipFollow {
-  idx: Int32Array;
+/** A skin mesh's edge round its hole at the lips (the mouth's inside, its own lips and their
+ *  corners), laid each frame on the lips' outline, and the skin round it carried along (mouthRingNow) */
+interface MouthRing {
+  /** the edge's points in order round the hole, whether on the upper lip, and where along it (0 at
+   *  the corner on +z, 1 at the one on -z, by the edge's own length) */
+  loop: Int32Array;
   upper: Uint8Array;
-  t: Float32Array;
-  z: Float32Array;
-  d: Float32Array;
-  wf: Float32Array;
-  bH: Float32Array;
-  /** the rest mouth's half-width (the vermilion's border bH is its), and how far out the mesh's own
-   *  lips part (lipBorder) */
-  Wm0: number;
-  Zc: number;
-  /** the hole's border (t) by |z| (lower, upper), NB + 1 bins out to Zc (holeBorder) */
-  border: Float32Array[];
+  u: Float32Array;
+  /** the skin round it that moves with it: its points, their neighbours (CSR: off, nb, edge weights
+   *  nw) and how much of the move each takes (fall) */
+  free: Int32Array;
+  off: Int32Array;
+  nb: Int32Array;
+  nw: Float32Array;
+  fall: Float32Array;
+  /** next to the edge, how far each point is evened out among its neighbours (its fold under the lip smoothed) */
+  soft: Float32Array;
+  /** each point's move off the skin's own pose, as last solved (the next frame starts from it) */
+  disp: Float32Array;
+  primed: boolean;
 }
 
 /** how much of the jaw's rotation a point of the face's skin follows (rest pose, body cm) */
@@ -953,9 +952,11 @@ function buildRest(model: VoiceModel): Rest {
       if (rows.length) skin.fan(rows[rows.length - 1], true);
     }
     const lipVert = new Set<number>();
-    // a skin mesh keeps its own face round the lips: only the vermilion goes (the patch draws the
-    // lips), and the skin round it is carried by the patch (lipFollowOf)
-    const follow = form?.mesh ? lipFollowOf({ head, condyle, lipHalf }, model, frame, artic, skin.pos, lipVert) : undefined;
+    // a skin mesh keeps its own face round the lips: only its lips and the mouth's inside go (the
+    // patch draws the lips: lipHoleOf), its edge round them laid each frame on the lips' outline and
+    // the skin round it carried along (mouthRingOf, mouthRingNow)
+    if (form?.mesh) lipHoleOf({ head, condyle, lipHalf }, model, frame, artic, skin.pos, lipVert);
+    const follow = form?.mesh ? mouthRingOf(skin.pos, skin.idx, lipVert, k) : undefined;
     for (let i = 0; !form?.mesh && i < skin.pos.length / 3; i++) {
       const x = skin.pos[3 * i], y = skin.pos[3 * i + 1], z = skin.pos[3 * i + 2], sec = head.at(y);
       if (sec && inLips(x, y, z, sec)) lipVert.add(i);
@@ -967,8 +968,6 @@ function buildRest(model: VoiceModel): Rest {
       // sides, where the patch reaches on over the bare skin (lipSurface)
       if (!(lipVert.has(a) || lipVert.has(b) || lipVert.has(c))) kept.push(a, b, c);
     }
-    // (the mesh's edge round the hole laid on the vermilion's border, where the patch's edge is)
-    if (follow) snapToBorder(follow, skin.idx, lipVert);
     skin.idx = kept;
     const nv = skin.pos.length / 3, w = new Float32Array(nv), cw = new Float32Array(nv);
     for (let i = 0; i < nv; i++) {
@@ -1372,9 +1371,10 @@ export class Anatomy3D {
     this.skinNow(model, a, sk.rest, sk.w, sk.c, out);
     if (sk.follow) {
       const phi = jawAngle(model, a.jaw), lp = lipPatchOf(rest, model, model.frame(a), a, phi, this.face.puff);
-      lipFollowNow(sk.follow, lp, model.tract.scale, rest.condyle, phi, this.face.puff, sk.rest, sk.w, sk.c, out);
+      mouthRingNow(sk.follow, lp, model.tract.scale, rest.condyle, phi, this.face.puff, sk.rest, sk.w, sk.c, out, new Float32Array(sk.follow.disp.length), RING_SOLVE);
     }
-    return { pos: out, rest: sk.rest, idx: sk.data.idx, lips: sk.follow?.idx ?? new Int32Array(0) };
+    const lips = sk.follow ? Int32Array.from([...sk.follow.loop, ...sk.follow.free]) : new Int32Array(0);
+    return { pos: out, rest: sk.rest, idx: sk.data.idx, lips };
   }
 
   /** the lips' patch (rest pose): between two heights, this far to each side, on the front */
@@ -1951,17 +1951,19 @@ export class Anatomy3D {
     if (open) for (let i = n - 1; i > 0; i--) P.p(...pt(false, 0, -Wm + (2 * Wm * i) / n));
     B.poly(P, V.pink, this.drawing.parts?.pop ? 2.1 * widen : 2.1, { hot: true, close: open });
     const mouth = open ? P.a.slice(0, P.n * 3) : null;
-    this.lipSurface(pt, Wm, Wl, k, open, fo);
+    this.lipSurface(pt, Wm, Wl, k, open, !!fo);
     return mouth;
   }
 
-  /** a skin mesh's points round the lips moved with the lips' patch (lipFollowNow), and its normals;
-   *  the follow, for the patch to meet it */
-  private followLips(rest: Rest, lp: LipPatch, k: number, phi: number): LipFollow | undefined {
+  /** a skin mesh's edge round the lips laid on their outline and the skin round it carried
+   *  (mouthRingNow), and its normals; the ring, for the patch to know a mesh meets it */
+  private followLips(rest: Rest, lp: LipPatch, k: number, phi: number): MouthRing | undefined {
     const skin = this.built?.set.skin, fo = skin?.follow;
     if (!skin || !fo || !this.built) return undefined;
     const pos = this.built.skin.geometry.getAttribute("position") as THREE.BufferAttribute;
-    lipFollowNow(fo, lp, k, rest.condyle, phi, this.face.puff, skin.rest, skin.w, skin.c, pos.array as Float32Array);
+    // (from the last frame's solve: a few sweeps follow the lips' move; the first solves it through)
+    mouthRingNow(fo, lp, k, rest.condyle, phi, this.face.puff, skin.rest, skin.w, skin.c, pos.array as Float32Array, fo.disp, fo.primed ? RING_STEP : RING_SOLVE);
+    fo.primed = true;
     pos.needsUpdate = true;
     this.built.skin.geometry.computeVertexNormals();
     return fo;
@@ -1970,18 +1972,19 @@ export class Anatomy3D {
   /** The lips' patch as a surface, filling the skin's hole round the mouth: each lip from its edge
    *  out to the patch's far edge, vermilion inside its border and skin beyond (vermilion only with
    *  the face shown). Its grid is fixed and moved in place each frame. */
-  private lipSurface(pt: (upper: boolean, t: number, z: number, seam?: boolean) => V3, Wm: number, Wl: number, k: number, open: boolean, fo?: LipFollow): void {
+  private lipSurface(pt: (upper: boolean, t: number, z: number, seam?: boolean) => V3, Wm: number, Wl: number, k: number, open: boolean, mesh: boolean): void {
     const want = this.surfaces;
     if (!want || !want.parts.skin) return;
     // columns: the sides past the hole's edge (on the bare skin), the corners exactly at ±Wm
     // and at ±Wv, where the vermilion ends
     const NS = 4, NV = 3, NM = 18, NT = 12, NZ = 2 * (NS + NV) + NM;
-    // (over a skin mesh, the vermilion only, the rest one's and the lips' now: the mesh has the skin)
-    const Wv = Math.min(Wl, Wm + 0.3 * k), Wv0 = fo ? Math.min(Wl, fo.Wm0 + 0.3 * k) : 0;
-    const reach = fo ? Math.max(Wv, Wv0, fo.Zc) + 0.05 * k : Wl + 0.4 * k;
+    // (over a skin mesh, the vermilion only, and past its ends a strip along the lips' line: the
+    // mesh has the skin, its edge laid on the vermilion's border and that line, mouthRingNow)
+    const Wv = Math.min(Wl, Wm + 0.3 * k);
+    const reach = mesh ? Wl + 0.05 * k : Wl + 0.4 * k;
     const knots = [-reach, -Wv, -Wm, Wm, Wv, reach], counts = [NS, NV, NM, NV, NS];
-    /** how far out (t) the patch reaches at z: all the way, or over a mesh past both vermilions' borders */
-    const tMax = (upper: boolean, z: number): number => (fo ? Math.max(holeBorder(fo, upper, z), vermilion(upper, z, Wm, Wl, k)) + 0.03 : 1);
+    /** how far out (t) the patch reaches at z: all the way, or over a mesh a hair past the vermilion's border */
+    const tMax = (upper: boolean, z: number): number => (mesh ? vermilion(upper, z, Wm, Wl, k) + 0.03 : 1);
     const zAt = (j: number): number => {
       for (let seg = 0; seg < counts.length; seg++) {
         if (j <= counts[seg] || seg === counts.length - 1) return knots[seg] + ((knots[seg + 1] - knots[seg]) * j) / counts[seg];
@@ -2038,7 +2041,7 @@ export class Anatomy3D {
     pos.needsUpdate = true;
     col.needsUpdate = true;
     geo.computeVertexNormals();
-    this.lipEdgeNormals(a, NT, NZ, zAt, Wl, reach, Wv, !!fo);
+    this.lipEdgeNormals(a, NT, NZ, zAt, Wl, reach, Wv, mesh);
     geo.computeBoundingSphere();
     this.lipMesh.visible = true;
   }
@@ -2647,9 +2650,9 @@ function harmonic(tris: ArrayLike<number>, pos: ArrayLike<number>, n: number, w:
   }
 }
 
-/** a skin mesh's points round the lips placed on the rest patch (LipFollow); what the patch's lips
- *  stand for into `hole`: the mouth's inside, the rest vermilion, and the mesh's own lips round it */
-function lipFollowOf(rest: Pick<Rest, "head" | "condyle" | "lipHalf">, model: VoiceModel, f: HumanFrame, a: HumanArtic, pos: number[], hole: Set<number>): LipFollow {
+/** a skin mesh's points that the app's lips stand for, into `hole`: the mouth's inside, the rest
+ *  vermilion, and the mesh's own lips round it out to their corners (found on the rest patch) */
+function lipHoleOf(rest: Pick<Rest, "head" | "condyle" | "lipHalf">, model: VoiceModel, f: HumanFrame, a: HumanArtic, pos: number[], hole: Set<number>): void {
   const k = model.tract.scale, lp = lipPatchOf(rest, model, f, a, 0, 0), Wl = lp.Wl;
   const yTop = lp.pt(true, 1, 0)[1], yBot = lp.pt(false, 1, 0)[1];
   const near = (i: number): boolean => {
@@ -2711,25 +2714,12 @@ function lipFollowOf(rest: Pick<Rest, "head" | "condyle" | "lipHalf">, model: Vo
     const m = T.map((_, j) => Math.max(T[Math.max(0, j - 1)], T[j], T[Math.min(NB, j + 1)]));
     for (let j = 0; j <= NB; j++) T[j] = Math.max(T[j], (m[Math.max(0, j - 1)] + 2 * m[j] + m[Math.min(NB, j + 1)]) / 4);
   }
-  const fo: LipFollow = { idx: new Int32Array(0), upper: new Uint8Array(0), t: new Float32Array(0), z: new Float32Array(0), d: new Float32Array(0), wf: new Float32Array(0), bH: new Float32Array(0), Wm0: lp.Wm, Zc, border: table };
-  const idx: number[] = [], up: number[] = [], ts: number[] = [], zs: number[] = [], ds: number[] = [], wfs: number[] = [], bHs: number[] = [];
   for (const q of qs) {
-    const bH = holeBorder(fo, q.upper, q.z);
-    if (q.t < bH) {
-      hole.add(q.i);
-      continue;
-    }
-    idx.push(q.i);
-    up.push(q.upper ? 1 : 0);
-    ts.push(q.t);
-    zs.push(q.z);
-    ds.push(...q.d);
-    bHs.push(bH);
-    // (all of the patch's move inside its far edge and sides, the skin's own beyond: the patch's
-    // `seam` runs onto the skin's surface and the skin's jaw weight there)
-    wfs.push((1 - smooth(0.75, 1, q.t)) * (1 - smooth(Wl - 0.6 * k, Wl + 0.4 * k, Math.abs(q.z))));
+    const T = table[q.upper ? 1 : 0], u = (Math.abs(q.z) / Zc) * NB;
+    if (u >= NB) continue;
+    const j = Math.floor(u), fr = u - j;
+    if (q.t < T[j] * (1 - fr) + T[Math.min(NB, j + 1)] * fr) hole.add(q.i);
   }
-  return { ...fo, idx: Int32Array.from(idx), upper: Uint8Array.from(up), t: Float32Array.from(ts), z: Float32Array.from(zs), d: Float32Array.from(ds), wf: Float32Array.from(wfs), bH: Float32Array.from(bHs) };
 }
 
 /** A surface's front (the most forward of its points, binned by height and side, B): what moves
@@ -2758,61 +2748,263 @@ function lipBorder(upper: boolean, z: number, Wm0: number, Wl: number, Zc: numbe
 /** the band along the lips' line past the vermilion's ends (t), over a skin mesh's lips' parting */
 const LIP_BAND = 0.07;
 
-/** where (t) the follow's mesh is cut at z, upper or lower (its border table, between bins) */
-function holeBorder(fo: LipFollow, upper: boolean, z: number): number {
-  const T = fo.border[upper ? 1 : 0], NB = T.length - 1, u = (Math.abs(z) / fo.Zc) * NB;
-  if (u >= NB) return 0;
-  const j = Math.floor(u), f = u - j;
-  return T[j] * (1 - f) + T[Math.min(NB, j + 1)] * f;
+/** sweeps of the ring's skin solve: through from nothing, and a frame's from the last frame's */
+const RING_SOLVE = 800;
+const RING_STEP = 40;
+
+/** A skin mesh's edge round the lips' hole, and the skin that moves with it. The hole (from
+ *  lipHoleOf) is first made clean: notches closed, single-point spurs and islands gone, no point
+ *  where it pinches; its edge walked in order round it; each edge point placed along its lip (u)
+ *  by the edge's length, smoothed, from corner to corner; and the skin within RING_REACH of the edge
+ *  (along the surface) taken to move with it, less towards that reach. */
+function mouthRingOf(pos: number[], tris: number[], hole: Set<number>, k: number): MouthRing | undefined {
+  const nv = pos.length / 3, adj: number[][] = Array.from({ length: nv }, () => []);
+  for (let t = 0; t < tris.length; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const a = tris[t + e], b = tris[t + ((e + 1) % 3)];
+      if (!adj[a].includes(b)) adj[a].push(b);
+      if (!adj[b].includes(a)) adj[b].push(a);
+    }
+  const inHole = (i: number) => hole.has(i);
+  for (let pass = 0; pass < 4; pass++) {
+    let changed = 0;
+    // (a skin point mostly among the hole's joins it; a hole point with one of the hole's next to it leaves)
+    for (const i of [...hole]) for (const j of adj[i]) {
+      if (hole.has(j)) continue;
+      const n = adj[j].filter(inHole).length;
+      if (n * 2 > adj[j].length) {
+        hole.add(j);
+        changed++;
+      }
+    }
+    for (const i of [...hole]) if (adj[i].filter(inHole).length <= 1) {
+      hole.delete(i);
+      changed++;
+    }
+    if (!changed) break;
+  }
+  const fill = (start: number, ok: (i: number) => boolean): Set<number> => {
+    const seen = new Set([start]), stack = [start];
+    while (stack.length) for (const j of adj[stack.pop()!]) if (!seen.has(j) && ok(j)) (seen.add(j), stack.push(j));
+    return seen;
+  };
+  // (the hole one piece, the skin round it one piece: from the neck's foot)
+  for (let round = 0; round < 16; round++) {
+    let parts: Set<number>[] = [];
+    const seen = new Set<number>();
+    for (const i of hole) if (!seen.has(i)) {
+      const p = fill(i, inHole);
+      p.forEach((j) => seen.add(j));
+      parts.push(p);
+    }
+    parts = parts.sort((a, b) => b.size - a.size);
+    for (const p of parts.slice(1)) p.forEach((j) => hole.delete(j));
+    let foot = 0;
+    for (let i = 1; i < nv; i++) if (pos[3 * i + 1] < pos[3 * foot + 1]) foot = i;
+    const skin = fill(foot, (i) => !hole.has(i));
+    for (let i = 0; i < nv; i++) if (!skin.has(i) && adj[i].length) hole.add(i);
+    // the edge: kept triangles' edges with no kept triangle the other way, next to the hole
+    const dir = new Map<number, number[]>(), has = new Set<number>();
+    for (let t = 0; t < tris.length; t += 3) {
+      if (hole.has(tris[t]) || hole.has(tris[t + 1]) || hole.has(tris[t + 2])) continue;
+      for (let e = 0; e < 3; e++) has.add(tris[t + e] * nv + tris[t + ((e + 1) % 3)]);
+    }
+    for (const key of has) {
+      const a = Math.floor(key / nv), b = key % nv;
+      if (has.has(b * nv + a) || !(adj[a].some(inHole) && adj[b].some(inHole))) continue;
+      if (!dir.has(a)) dir.set(a, []);
+      dir.get(a)!.push(b);
+    }
+    // (a point the hole touches twice goes into it, and round again)
+    const pinch = [...dir].filter(([, b]) => b.length > 1).map(([a]) => a);
+    if (pinch.length) {
+      pinch.forEach((i) => hole.add(i));
+      continue;
+    }
+    // walk it: the longest loop
+    let loop: number[] = [];
+    const used = new Set<number>();
+    for (const s0 of dir.keys()) {
+      if (used.has(s0)) continue;
+      const l = [s0];
+      used.add(s0);
+      for (let v = dir.get(s0)![0]; v !== s0 && dir.has(v) && !used.has(v); v = dir.get(v)![0]) (l.push(v), used.add(v));
+      if (l.length > loop.length) loop = l;
+    }
+    if (loop.length < 8) return undefined;
+    // (a kept triangle all on the edge is a sliver along it: its middle point goes into the hole)
+    const on = new Map(loop.map((v, i) => [v, i]));
+    let sliver = false;
+    for (let t = 0; t < tris.length; t += 3) {
+      const ids = [tris[t], tris[t + 1], tris[t + 2]];
+      if (ids.some((v) => hole.has(v)) || !ids.every((v) => on.has(v))) continue;
+      for (const v of ids) {
+        const i = on.get(v)!, a = loop[(i + loop.length - 1) % loop.length], b = loop[(i + 1) % loop.length];
+        if (ids.includes(a) && ids.includes(b)) (hole.add(v), (sliver = true));
+      }
+    }
+    if (sliver) continue;
+    return ringOf(pos, tris, hole, loop, k);
+  }
+  return undefined;
 }
 
-/** the follow's points on the hole's edge (in a triangle with a hole point) laid on the vermilion's
- *  border, standing off it by nothing: the patch's edge runs there (and past its ends, the lips' line) */
-function snapToBorder(fo: LipFollow, tris: number[], hole: Set<number>): void {
-  const edge = new Set<number>();
-  for (let t = 0; t < tris.length; t += 3) {
-    if (!(hole.has(tris[t]) || hole.has(tris[t + 1]) || hole.has(tris[t + 2]))) continue;
-    for (let e = 0; e < 3; e++) if (!hole.has(tris[t + e])) edge.add(tris[t + e]);
+/** how far along the surface the skin round the lips' hole moves with its edge (body cm / k) */
+const RING_REACH = 2.5;
+/** how far from the edge its skin is evened out (body cm / k) */
+const RING_SOFT = 0.4;
+
+function ringOf(pos: number[], tris: number[], hole: Set<number>, loop: number[], k: number): MouthRing {
+  const nv = pos.length / 3, n = loop.length;
+  // the edge smoothed (its zigzag out), its corners (furthest to each side), and its upper half
+  let Q = loop.map((i) => [pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]]);
+  for (let it = 0; it < 12; it++) Q = Q.map((q, i) => q.map((v, d) => (Q[(i + n - 1) % n][d] + 2 * v + Q[(i + 1) % n][d]) / 4));
+  let R = 0, L = 0;
+  Q.forEach((q, i) => {
+    if (q[2] > Q[R][2]) R = i;
+    if (q[2] < Q[L][2]) L = i;
+  });
+  const arc = (from: number, to: number, step: number): number[] => {
+    const out = [from];
+    for (let i = from; i !== to; ) (i = (i + step + n) % n, out.push(i));
+    return out;
+  };
+  const a1 = arc(R, L, 1), a2 = arc(R, L, -1);
+  const meanY = (a: number[]) => a.reduce((s, i) => s + Q[i][1], 0) / a.length;
+  const [up, lo] = meanY(a1) > meanY(a2) ? [a1, a2] : [a2, a1];
+  const upper = new Uint8Array(n), u = new Float32Array(n);
+  for (const [half, isUp] of [[lo, 0], [up, 1]] as const) {
+    const s = [0];
+    for (let j = 1; j < half.length; j++) s.push(s[j - 1] + Math.hypot(...[0, 1, 2].map((d) => Q[half[j]][d] - Q[half[j - 1]][d]) as [number, number, number]));
+    half.forEach((i, j) => {
+      upper[i] = isUp;
+      u[i] = s[j] / s[s.length - 1];
+    });
   }
-  // (past the vermilion's ends, the mesh's lips' own parting: closed, on the lips' line)
-  fo.idx.forEach((v, n) => {
-    if (!edge.has(v)) return;
-    fo.t[n] = fo.bH[n];
-    fo.d[3 * n] = fo.d[3 * n + 1] = fo.d[3 * n + 2] = 0;
+  // the skin round it: along the kept triangles' edges, out to the reach
+  const kept: number[][] = Array.from({ length: nv }, () => []), len = (a: number, b: number) => Math.hypot(pos[3 * a] - pos[3 * b], pos[3 * a + 1] - pos[3 * b + 1], pos[3 * a + 2] - pos[3 * b + 2]);
+  for (let t = 0; t < tris.length; t += 3) {
+    if (hole.has(tris[t]) || hole.has(tris[t + 1]) || hole.has(tris[t + 2])) continue;
+    for (let e = 0; e < 3; e++) {
+      const a = tris[t + e], b = tris[t + ((e + 1) % 3)];
+      if (!kept[a].includes(b)) kept[a].push(b);
+      if (!kept[b].includes(a)) kept[b].push(a);
+    }
+  }
+  const reach = RING_REACH * k, g = new Float64Array(nv).fill(Infinity), onLoop = new Set(loop);
+  const q: number[] = [...loop];
+  for (const i of loop) g[i] = 0;
+  // (a plain relaxation: the band is a few hundred points)
+  while (q.length) {
+    const i = q.shift()!;
+    for (const j of kept[i]) {
+      const d = g[i] + len(i, j);
+      if (d < g[j] && d < reach) (g[j] = d, q.push(j));
+    }
+  }
+  const free: number[] = [];
+  for (let i = 0; i < nv; i++) if (g[i] > 0 && g[i] < reach && !onLoop.has(i)) free.push(i);
+  const off = new Int32Array(free.length + 1), nb: number[] = [], nw: number[] = [];
+  free.forEach((i, f) => {
+    for (const j of kept[i]) (nb.push(j), nw.push(1 / (len(i, j) + 0.02)));
+    off[f + 1] = nb.length;
+  });
+  const fall = Float32Array.from(free, (i) => 1 - smooth(0.35 * reach, reach, g[i]));
+  const soft = Float32Array.from(free, (i) => 0.6 * (1 - smooth(0, RING_SOFT * k, g[i])));
+  return { loop: Int32Array.from(loop), upper, u, free: Int32Array.from(free), off, nb: Int32Array.from(nb), nw: Float32Array.from(nw), fall, soft, disp: new Float32Array(3 * nv), primed: false };
+}
+
+type Outline = { P: V3[]; s: number[] }[];
+
+/** the lips' outline, corner (+z) to corner, upper and lower, each by its length (s, 0..1): past the
+ *  corners the lips' line out to the patch's sides, between them the vermilion's border */
+function lipOutline(lp: LipPatch, k: number): Outline {
+  const Wv = Math.min(lp.Wl, lp.Wm + 0.3 * k), Wl = lp.Wl, NV = 40, NE = 8;
+  return [true, false].map((up) => {
+    const P: V3[] = [];
+    for (let i = 0; i < NE; i++) P.push(lp.pt(up, 0, Wl - ((Wl - Wv) * i) / NE, true));
+    for (let i = 0; i <= NV; i++) {
+      const z = Wv - (2 * Wv * i) / NV;
+      P.push(lp.pt(up, vermilion(up, z, lp.Wm, lp.Wl, k), z, true));
+    }
+    for (let i = 1; i <= NE; i++) P.push(lp.pt(up, 0, -Wv - ((Wl - Wv) * i) / NE, true));
+    const s = [0];
+    for (let j = 1; j < P.length; j++) s.push(s[j - 1] + Math.hypot(P[j][0] - P[j - 1][0], P[j][1] - P[j - 1][1], P[j][2] - P[j - 1][2]));
+    return { P, s: s.map((v) => v / s[s.length - 1]) };
   });
 }
 
-/** the follow's points where the lips' patch has them now: on it where it was at rest (upper or lower,
- *  t, z), standing off it as they stood at rest, turned with the jaw by their share; next to the
- *  vermilion (the rest one's or now's) laid on the patch; blended by wf with the skin's own move */
-function lipFollowNow(fo: LipFollow, lp: LipPatch, k: number, C: Vec, phi: number, puff: number, r0: ArrayLike<number>, w: ArrayLike<number>, c: ArrayLike<number>, out: Float32Array): void {
-  // (laid on the patch out past the lips' ends, the mesh's own included: its corners' pits folded)
-  const Wv = Math.min(lp.Wl, lp.Wm + 0.3 * k), Wvm = Math.max(Wv, Math.min(lp.Wl, fo.Wm0 + 0.3 * k), fo.Zc);
-  for (let n = 0; n < fo.idx.length; n++) {
-    const i = fo.idx[n], z0 = r0[3 * i + 2];
-    const [px, pz] = puffAt(k, c[i], z0, puff), ang = phi * w[i];
+/** the outline's point at u, upper or lower */
+function outlineAt(o: Outline, upper: boolean, u: number): V3 {
+  const { P, s } = o[upper ? 0 : 1];
+  let j = 1;
+  while (j < s.length - 1 && s[j] < u) j++;
+  const f = s[j] > s[j - 1] ? (u - s[j - 1]) / (s[j] - s[j - 1]) : 0;
+  return [0, 1, 2].map((d) => P[j - 1][d] + (P[j][d] - P[j - 1][d]) * f) as V3;
+}
+
+/** The ring now: its edge on the lips' outline (the vermilion's border, and past its ends the lips'
+ *  line out to the patch's sides: each edge point where it lies along its lip, by length); the skin
+ *  round it moved the smoothest way (harmonic, from `disp`, `sweeps` over-relaxed sweeps) from its
+ *  own pose (the jaw's and cheeks' move) to meet it, less towards its reach. */
+function mouthRingNow(ring: MouthRing, lp: LipPatch, k: number, C: Vec, phi: number, puff: number, r0: ArrayLike<number>, w: ArrayLike<number>, c: ArrayLike<number>, out: Float32Array, disp: Float32Array, sweeps: number): void {
+  const base = (i: number): V3 => {
+    const z0 = r0[3 * i + 2], [px, pz] = puffAt(k, c[i], z0, puff), ang = phi * w[i];
     const [bx, by] = ang ? rotXY(r0[3 * i] + px, r0[3 * i + 1], C, ang) : [r0[3 * i] + px, r0[3 * i + 1]];
-    const bz = z0 + pz, wf = fo.wf[n];
-    if (wf <= 0) {
-      out[3 * i] = bx;
-      out[3 * i + 1] = by;
-      out[3 * i + 2] = bz;
-      continue;
+    return [bx, by, z0 + pz];
+  };
+  const outline = lipOutline(lp, k);
+  ring.loop.forEach((i, m) => {
+    const p = outlineAt(outline, ring.upper[m] === 1, ring.u[m]), b = base(i);
+    for (let d = 0; d < 3; d++) {
+      disp[3 * i + d] = p[d] - b[d];
+      out[3 * i + d] = p[d];
     }
-    const upper = fo.upper[n] === 1, t = fo.t[n], z = fo.z[n], az = Math.abs(z);
-    const q = lp.pt(upper, t, z, true);
-    const bNow = az < Wv ? vermilion(upper, z, lp.Wm, lp.Wl, k) : 0;
-    const fade = 1 - (1 - smooth(0, 0.15, t - Math.max(fo.bH[n], bNow))) * (1 - smooth(Wvm, Wvm + 0.4 * k, az));
-    let dx = fo.d[3 * n] * fade, dy = fo.d[3 * n + 1] * fade;
-    const dz = fo.d[3 * n + 2] * fade;
-    if (ang) {
-      const cs = Math.cos(ang), sn = Math.sin(ang);
-      [dx, dy] = [dx * cs - dy * sn, dx * sn + dy * cs];
+  });
+  const { free, off, nb, nw } = ring;
+  for (let it = 0; it < sweeps; it++) {
+    let moved = 0;
+    for (let f = 0; f < free.length; f++) {
+      const i = free[f];
+      let sx = 0, sy = 0, sz = 0, g = 0;
+      for (let e = off[f]; e < off[f + 1]; e++) {
+        const j = 3 * nb[e], ww = nw[e];
+        sx += ww * disp[j];
+        sy += ww * disp[j + 1];
+        sz += ww * disp[j + 2];
+        g += ww;
+      }
+      const dx = sx / g - disp[3 * i], dy = sy / g - disp[3 * i + 1], dz = sz / g - disp[3 * i + 2];
+      disp[3 * i] += 1.8 * dx;
+      disp[3 * i + 1] += 1.8 * dy;
+      disp[3 * i + 2] += 1.8 * dz;
+      moved = Math.max(moved, Math.abs(dx), Math.abs(dy), Math.abs(dz));
     }
-    out[3 * i] = bx + (q[0] + dx - bx) * wf;
-    out[3 * i + 1] = by + (q[1] + dy - by) * wf;
-    out[3 * i + 2] = bz + (q[2] + dz - bz) * wf;
+    if (moved < 1e-4 * k) break;
   }
+  for (let f = 0; f < free.length; f++) {
+    const i = free[f], b = base(i), fl = ring.fall[f];
+    for (let d = 0; d < 3; d++) out[3 * i + d] = b[d] + disp[3 * i + d] * fl;
+  }
+  // next to the edge, evened out: the mesh's lips curled under at their border, and laid on the
+  // outline the edge left that fold standing over it
+  for (let it = 0; it < 4; it++)
+    for (let f = 0; f < free.length; f++) {
+      const lam = ring.soft[f];
+      if (!lam) continue;
+      const i = free[f];
+      let sx = 0, sy = 0, sz = 0, g = 0;
+      for (let e = off[f]; e < off[f + 1]; e++) {
+        const j = 3 * nb[e], ww = nw[e];
+        sx += ww * out[j];
+        sy += ww * out[j + 1];
+        sz += ww * out[j + 2];
+        g += ww;
+      }
+      out[3 * i] += lam * (sx / g - out[3 * i]);
+      out[3 * i + 1] += lam * (sy / g - out[3 * i + 1]);
+      out[3 * i + 2] += lam * (sz / g - out[3 * i + 2]);
+    }
 }
 
 /** an iris and pupil on a unit eyeball looking along +x: a cap out to 30 degrees (the iris's ~12 mm on
