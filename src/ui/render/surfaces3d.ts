@@ -116,7 +116,7 @@ export class MeshData {
 
 /** The parts a surface belongs to (as the view's part switches name them). */
 /** (the tongue moves every frame: its surface, and its section on the midline when cut open) */
-export type SurfacePart = "skin" | "ears" | "skull" | "brain" | "spine" | "jaw" | "teeth" | "eyes" | "tongue" | "tongueCut" | "lips";
+export type SurfacePart = "skin" | "ears" | "skull" | "brain" | "spine" | "jaw" | "teeth" | "eyes" | "iris" | "tongue" | "tongueCut" | "lips";
 
 /** each tissue's colour: the plate's washes, a little deeper where lighting pales them */
 const COLOR: Record<SurfacePart, string> = {
@@ -128,6 +128,8 @@ const COLOR: Record<SurfacePart, string> = {
   jaw: TISSUE.bone,
   teeth: TISSUE.tooth,
   eyes: TISSUE.white,
+  // (coloured per vertex: the pupil, the iris, its darker rim)
+  iris: "#ffffff",
   tongue: TISSUE.lip,
   tongueCut: TISSUE.muscle,
   // (the lips' patch is coloured per vertex: vermilion to the border, skin beyond)
@@ -137,11 +139,15 @@ const COLOR: Record<SurfacePart, string> = {
 /** the lips' two colours, as the patch's vertices take them */
 export const LIP_COLORS = { lip: TISSUE.lip, skin: TISSUE.flesh } as const;
 
+/** the eye's colours: the pupil, the iris (round the pupil and out), the limbus at its rim */
+export const IRIS_COLORS = { pupil: "#15100e", inner: "#8a6a45", outer: "#5e4428", limbus: "#2c2016" } as const;
+
 /** A part's material: its colour as a display value (the view renders without colour conversion),
  *  pushed a little back in depth so the ink lines lying on it are drawn over it. */
 export function surfaceMaterial(part: SurfacePart): THREE.MeshLambertMaterial {
   const color = new THREE.Color().setStyle(COLOR[part], THREE.LinearSRGBColorSpace);
-  return new THREE.MeshLambertMaterial({ color, vertexColors: part === "lips", side: THREE.DoubleSide, fog: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2 });
+  // (the lips' patch a little less far back than the skin: over a skin mesh it lies on the skin's edge)
+  return new THREE.MeshLambertMaterial({ color, vertexColors: part === "lips" || part === "iris", side: THREE.DoubleSide, fog: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: part === "lips" ? 0 : 2 });
 }
 
 /** Light for the surfaces: sky and ground, and a key light from the upper front. */
