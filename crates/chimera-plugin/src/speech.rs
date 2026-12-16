@@ -71,7 +71,7 @@ pub fn plan_lines(s: &SpeechSettings, lang: Lang, body: BodyMix, g2p: &EnglishG2
                     Lang::En => g2p.to_phrases(&part),
                     Lang::Tr => turkish::to_phrases(&part),
                     Lang::Fi => finnish::to_phrases(&part),
-                    Lang::De => german::to_phrases(&part),
+                    Lang::De => german::to_phrases_with(&part, crate::de_lexicon()),
                 };
                 // the switch itself is no pause; punctuation before it keeps its own
                 if !part.trim_end().ends_with(|c: char| ".,;:!?".contains(c)) {

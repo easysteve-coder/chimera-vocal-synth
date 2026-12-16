@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use chimera::anatomy::human::{ArticKey, NEUTRAL};
 use chimera::phonetics::english::EnglishG2P;
+use chimera::phonetics::german_lexicon::GermanLexicon;
 use chimera::phonetics::sing::VIBRATO_ENVELOPE;
 use chimera::voice::human_voice::{DEFAULT_SOURCE, SCORE_GLIDE};
 use nih_plug::params::persist::PersistentField;
@@ -43,6 +44,22 @@ pub fn g2p() -> &'static EnglishG2P {
             g.load_dict(&text);
         }
         g
+    })
+}
+
+/// The German lexicon (upstream PR #240, 1.8 MB gzipped), unpacked and indexed the first time
+/// German is read (about 0.1 s, off the audio thread); until a project reads German it costs only
+/// its bytes in the binary.
+pub fn de_lexicon() -> &'static GermanLexicon {
+    static DE: OnceLock<GermanLexicon> = OnceLock::new();
+    DE.get_or_init(|| {
+        static GZ: &[u8] = include_bytes!("../../../public/data/german.txt.gz");
+        let mut text = String::new();
+        let mut l = GermanLexicon::new();
+        if flate2::read::GzDecoder::new(GZ).read_to_string(&mut text).is_ok() {
+            l.load(&text);
+        }
+        l
     })
 }
 
