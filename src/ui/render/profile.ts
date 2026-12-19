@@ -366,9 +366,11 @@ export class Gaze {
       this.toYaw = at.yaw;
       this.next = clock + 0.8;
     } else if (clock >= this.next) {
-      const centre = Math.random() < 0.35;
-      this.toPitch = centre ? 0 : (Math.random() * 2 - 1) * 0.55;
-      this.toYaw = centre ? 0 : (Math.random() * 2 - 1) * 0.9;
+      // (mostly ahead, glancing a little aside: the 3D head's irises show where they look, and a
+      // wander out to 50 degrees rolled them into the corners)
+      const centre = Math.random() < 0.5;
+      this.toPitch = centre ? 0 : (Math.random() * 2 - 1) * 0.25;
+      this.toYaw = centre ? 0 : (Math.random() * 2 - 1) * 0.45;
       this.next = clock + 1.2 + Math.random() * 3.5;
     }
     const ease = 1 - Math.exp(-dt * 28);

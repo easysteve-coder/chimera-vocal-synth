@@ -279,11 +279,17 @@ export function wearHead(rig: Rig, model: VoiceModel, opts: { look?: Partial<Hea
     }
   }
   const rimShare = Array.from({ length: N }, (_, i) => neckShare(bp[3 * i + 1] - hTop));
+  // (and all the rows under the lips' line, and on the sides up past the jaw's angle: the face's
+  // share steps from the neck's to all of the head's within a column there, where the jaw's lower
+  // edge rises to the sides and at the ramus's back edge, and a turned head sheared the quads between
+  // over; a child's head, narrow under the ears, folded them. The lips' line keeps all of it.)
+  const easeTo = lipLine + 3 * k;
   for (let pass = 0; pass < 10; pass++) {
     const was = turn.slice();
-    for (let r = 0; r < R - 1 && ys[r] < lipLine; r++) {
-      const give = smooth((lipLine - ys[r]) / (1.5 * k));
+    for (let r = 0; r < R - 1 && ys[r] < easeTo; r++) {
+      const under = r < rm ? 1 : smooth((lipLine - ys[r]) / (1.5 * k)), past = smooth((easeTo - ys[r]) / (1.5 * k));
       for (let i = 0; i < N; i++) {
+        const give = Math.max(under, past * smooth((Math.abs(at[r][i]) - 1.1) / 0.5));
         const o = N * r + i, dn = r > 0 ? was[o - N] : rimShare[i];
         turn[o] += 0.5 * give * ((was[N * r + ((i + 1) % N)] + was[N * r + ((i + N - 1) % N)] + dn + was[o + N]) / 4 - was[o]);
       }

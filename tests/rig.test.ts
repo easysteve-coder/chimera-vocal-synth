@@ -270,6 +270,32 @@ describe("the head on the body", () => {
     expect(folded).toBe(0);
   });
 
+  test.each(BODIES)("a default head's skin mesh turns none of its triangles over away from the mouth, and few under the lower lip: jaw and lips open, rounded, spread (%s)", (body) => {
+    // (its jaw weight once followed height and depth alone: the skin under the chin folded over the
+    // throat; round the mouth the skin now goes with the lips, Anatomy3D.skinPosed: its edge laid on
+    // the lips' outline, the skin round it carried. Rounded and pushed forward (and a child's wide
+    // open), a few slivers under the lower lip's middle, where the mesh's lip curls under its border,
+    // still turn edge-on and over; held at what they are: MOUTH_FLIPS)
+    const MOUTH_FLIPS: Record<string, number> = { male: 14, female: 6, child: 20 };
+    const a3 = new M.Anatomy3D(), model = new M.VoiceModel(M.BODIES[body], 48000), R = M.REST_ARTIC;
+    const base = a3.skinPosed(model, R), idx = base.idx;
+    // (round the mouth: a triangle with a point the lips carry)
+    const lips = new Set(base.lips), round = (t: number) => lips.has(idx[t]) || lips.has(idx[t + 1]) || lips.has(idx[t + 2]);
+    const normal = (Q: ArrayLike<number>, t: number) => {
+      const [a, b, c] = [idx[t], idx[t + 1], idx[t + 2]];
+      const u = [0, 1, 2].map((d) => Q[3 * b + d] - Q[3 * a + d]), v = [0, 1, 2].map((d) => Q[3 * c + d] - Q[3 * a + d]);
+      return new THREE.Vector3(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]);
+    };
+    const arts = { half: { ...R, jaw: 1.2, lipAp: 1.0 }, wide: { ...R, jaw: 2.4, lipAp: 2.2 }, rounded: { ...R, jaw: 0.6, lipAp: 0.4, lipWidth: 0.05, lipProt: 1.4 }, spread: { ...R, jaw: 0.6, lipAp: 0.6, lipWidth: 1, lipProt: -0.2 }, wideRounded: { ...R, jaw: 2.4, lipAp: 2.2, lipWidth: 0.05, lipProt: 1.4 } };
+    for (const [name, a] of Object.entries(arts)) {
+      const { pos } = a3.skinPosed(model, a);
+      let away = 0, mouth = 0;
+      for (let t = 0; t < idx.length; t += 3) if (normal(pos, t).dot(normal(base.pos, t)) < 0) (round(t) ? mouth++ : away++);
+      expect([name, away]).toEqual([name, 0]);
+      expect(mouth).toBeLessThanOrEqual(MOUTH_FLIPS[body]);
+    }
+  });
+
   test("the default heads blend by the body's weights: all child is the child's head, whatever the female share", async () => {
     const hf = await import("../src/ui/render/headForm.ts");
     const of = (female: number, child: number) => {
@@ -298,8 +324,10 @@ describe("the head on the body", () => {
         expect(x, `${body} at ${y.toFixed(2)}`).toBeLessThanOrEqual(prev + 0.01 * k);
         prev = x;
       }
-      // (and never more than 0.8 cm back per cm up: no ledge)
-      expect(steep, body).toBeLessThan(0.8);
+      // (and never more than 1 cm back per cm up: no ledge. The Human Base Meshes' heads stand 6 to 7
+      // cm behind the neck's column, a woman's and a child's: their nape climbs to 0.82 and 0.96; the
+      // old ledge was a near-flat step)
+      expect(steep, body).toBeLessThan(1.0);
     }
   });
 
