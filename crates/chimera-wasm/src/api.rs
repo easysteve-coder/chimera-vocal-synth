@@ -13,7 +13,8 @@ use chimera::phonetics::planner::{self, PhraseInput, PlanOptions};
 use chimera::phonetics::sing::{self, MelismaOptions, NoteOnOptions, SongOptions, SungNote};
 use chimera::phonetics::english::EnglishG2P;
 use chimera::phonetics::mandarin::MandarinLexicon;
-use chimera::phonetics::syllables::{Lang, lyrics_in};
+use chimera::phonetics::german_lexicon::GermanLexicon;
+use chimera::phonetics::syllables::{Lang, lyrics_in_with};
 use chimera::phonetics::{Segment, Syllable, finnish, german, ipa, songs, turkish, vowel_data};
 use chimera::voice::human_airway::HumanAirway;
 use serde_json::{Value, json};
@@ -37,6 +38,8 @@ struct State {
     g2p: EnglishG2P,
     /// the Mandarin front end's lexicon (loaded once, when lyrics first need it)
     mandarin: MandarinLexicon,
+    /// the German front end's lexicon (loaded once, when German is chosen)
+    german: GermanLexicon,
 }
 
 thread_local! {
@@ -134,13 +137,26 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             st.mandarin.load(&arg::<String>(req, "text")?);
             Ok(json!(true))
         }
-        // every built-in front end: pinyin, English or Turkish (`lang`, the language of
-        // Latin-script words; unset: English), Korean, Russian, and Mandarin once its lexicon is loaded
-        "lyricsToSyllables" => to_json(&lyrics_in(&arg::<String>(req, "text")?, &st.g2p, &st.mandarin, arg::<Option<Lang>>(req, "lang")?.unwrap_or_default())),
+        // the German lexicon, all at once or in pieces of whole lines (each call adds to it); `size`,
+        // with the first piece: the whole text's bytes, and the lexicon starts afresh (a retry after
+        // a failed load doesn't add it twice)
+        "deLoad" => {
+            if let Some(n) = arg::<Option<usize>>(req, "size")? {
+                st.german = GermanLexicon::new();
+                st.german.reserve(n);
+            }
+            st.german.load(&arg::<String>(req, "text")?);
+            Ok(json!(true))
+        }
+        // every built-in front end: pinyin, English, Turkish, Finnish or German (`lang`, the language
+        // of Latin-script words; unset: English), Korean, Russian, and Mandarin and German once their
+        // lexicons are loaded
+        "lyricsToSyllables" => to_json(&lyrics_in_with(&arg::<String>(req, "text")?, &st.g2p, &st.mandarin, &st.german, arg::<Option<Lang>>(req, "lang")?.unwrap_or_default())),
         // Turkish and Finnish need no dictionary: their spelling rules are the G2P
         "trPhrases" => to_json(&turkish::to_phrases(&arg::<String>(req, "text")?)),
         "fiPhrases" => to_json(&finnish::to_phrases(&arg::<String>(req, "text")?)),
-        "dePhrases" => to_json(&german::to_phrases(&arg::<String>(req, "text")?)),
+        // German reads through its lexicon once it is loaded (`deLoad`), by its spelling rules until then
+        "dePhrases" => to_json(&german::to_phrases_with(&arg::<String>(req, "text")?, &st.german)),
         // ---------------------------------------------------------------- creatures
         "creaturePreview" => {
             let id: String = arg(req, "id")?;

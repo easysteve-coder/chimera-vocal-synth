@@ -152,6 +152,46 @@ export class MandarinLexicon {
   }
 }
 
+/** The German lexicon's pieces, in characters (whole lines). */
+const PIECE = 1 << 19;
+
+/**
+ * The German front end's lexicon (sounds, syllables and stress of words and compounds; 1.8 MB,
+ * upstream PR #240), fetched once when German is chosen. Until it loads, German reads by its
+ * spelling rules. It goes to the engine in pieces of whole lines: sent at once, the 6 MB string was
+ * copied three times on the way in (JSON, its parse, the argument), and wasm memory never shrinks.
+ */
+export class GermanLexicon {
+  private loading: Promise<void> | null = null;
+  private isLoaded = false;
+
+  get loaded(): boolean {
+    return this.isLoaded;
+  }
+
+  load(url = "/data/german.txt.gz"): Promise<void> {
+    if (this.isLoaded) return Promise.resolve();
+    if (this.loading) return this.loading;
+    this.loading = fetchGzText(url)
+      .then((text) => {
+        // the first piece carries the size: the engine starts the lexicon afresh and reserves it
+        const size = new TextEncoder().encode(text).length;
+        for (let at = 0; at < text.length; ) {
+          const end = text.indexOf("\n", at + PIECE);
+          const next = end < 0 ? text.length : end + 1;
+          call("deLoad", at === 0 ? { text: text.slice(at, next), size } : { text: text.slice(at, next) });
+          at = next;
+        }
+        this.isLoaded = true;
+      })
+      .catch((e) => {
+        this.loading = null; // allow a retry, which starts the lexicon afresh
+        throw e;
+      });
+    return this.loading;
+  }
+}
+
 /**
  * Lyrics → sung syllables through the built-in front ends: pinyin, the Latin-script language
  * (`lang`: English through the page's dictionary, see EnglishG2P, or Turkish), Korean, Russian,
@@ -178,8 +218,9 @@ export function finnishPhrases(text: string): Phrase[] {
 }
 
 /**
- * German text → phrases of segments. Its spelling rules are the G2P, so there is no dictionary to
- * load (crates/chimera/src/phonetics/german.rs).
+ * German text → phrases of segments: through its lexicon once loaded (GermanLexicon), by its
+ * spelling rules for the words the lexicon can't read and until then
+ * (crates/chimera/src/phonetics/german.rs).
  */
 export function germanPhrases(text: string): Phrase[] {
   return call("dePhrases", { text });

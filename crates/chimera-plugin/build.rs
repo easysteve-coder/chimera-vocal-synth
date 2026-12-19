@@ -42,8 +42,9 @@ fn main() {
     let mut table = String::from("pub static ASSETS: &[(&str, &str, &[u8])] = &[\n");
     for f in &files {
         let rel = f.strip_prefix(&dist).unwrap().to_string_lossy().replace('\\', "/");
-        // the plugin's Rust does the lyrics, so the page never fetches the dictionary
-        if rel.ends_with(".map") || rel.starts_with("shows/") || rel == "data/cmudict.txt.gz" {
+        // the plugin's Rust does the lyrics and the speech, so the page never fetches the dictionary
+        // or the German lexicon (Rust embeds its own copy: `de_lexicon`)
+        if rel.ends_with(".map") || rel.starts_with("shows/") || rel == "data/cmudict.txt.gz" || rel == "data/german.txt.gz" {
             continue;
         }
         let _ = writeln!(table, "    ({:?}, {:?}, include_bytes!({:?})),", format!("/{rel}"), mime(&rel), f.canonicalize().unwrap().display().to_string());

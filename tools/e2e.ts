@@ -155,6 +155,19 @@ async function run(viewport: { width: number; height: number }, tag: string) {
   const speakAgain = { chip: await tr(".right-speak").getAttribute("aria-pressed"), box: await sayBox.inputValue() };
   logs.push(`[${tag}] language: TR in Speak, in Sing ${inSing}; Speak again ${JSON.stringify(speakAgain)}`);
   if (inSing !== "true" || speakAgain.chip !== "true" || speakAgain.box !== "Merhaba, nasılsın?") errors.push(`[${tag}] Speak and Sing don't share the language (Sing ${inSing}, Speak again ${JSON.stringify(speakAgain)})`);
+  // German fetches its lexicon when chosen, once: a compound's head then carries a secondary
+  // stress, which the spelling rules never give
+  const deFetched: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/data/german.txt.gz")) deFetched.push(r.url());
+  });
+  await page.locator(".right-speak").getByRole("button", { name: "German" }).click();
+  await sayBox.fill("Straßenbahn");
+  await page.getByRole("button", { name: /^Speak$/ }).click();
+  await page.waitForFunction(() => document.querySelector(".transcription")?.textContent?.includes("ˌ"), null, { timeout: 15000 }).catch(() => {});
+  const deTrans = await page.locator(".transcription").textContent();
+  logs.push(`[${tag}] German transcription: ${deTrans} (lexicon fetched ${deFetched.length}x)`);
+  if (deFetched.length !== 1 || !deTrans?.includes("ˌ")) errors.push(`[${tag}] German didn't read through its lexicon (fetched ${deFetched.length}x): ${deTrans}`);
   await page.locator(".right-speak").getByRole("button", { name: "English" }).click();
   // sing mode: a key sings the marked syllable and moves the cursor; legato; a demo song
   await page.getByRole("radio", { name: "Sing" }).click();
@@ -760,6 +773,6 @@ await run({ width: 1440, height: 980 }, "desktop");
 await run({ width: 390, height: 844 }, "mobile");
 await browser.close();
 console.log("console errors:", errors.length ? "\n" + errors.join("\n") : "none");
-console.log(logs.filter((l) => /load|rate|slow|warn|transcription|example|creature|held|back to|beatbox|silence|sing|octave|retry|tongue|song|video|arrow/i.test(l)).slice(0, 52).join("\n"));
+console.log(logs.filter((l) => /German|load|rate|slow|warn|transcription|example|creature|held|back to|beatbox|silence|sing|octave|retry|tongue|song|video|arrow/i.test(l)).slice(0, 52).join("\n"));
 // a run that collected errors fails, so CI and agents can't read it as a pass
 if (errors.length) process.exit(1);

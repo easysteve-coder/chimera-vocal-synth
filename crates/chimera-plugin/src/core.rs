@@ -18,7 +18,7 @@ use chimera::phonetics::Syllable;
 use chimera::phonetics::beatbox::{BEAT_PRESETS, BeatStep, beat_ready, parse_beat};
 use chimera::phonetics::sing::{LiveSyllable, SHORTEST_CONSONANTS, VIBRATO_ENVELOPE, VibratoEnvelope};
 use chimera::phonetics::mandarin::MandarinLexicon;
-use chimera::phonetics::syllables::{Lang, lyrics_in};
+use chimera::phonetics::syllables::{Lang, by_lang_tags, lyrics_in, lyrics_in_with};
 use chimera::voice::human_voice::{DEFAULT_SOURCE, HumanVoice, SCORE_GLIDE, SourcePatch, TELE_LABELS, VoiceTelemetry};
 use serde::{Deserialize, Serialize};
 
@@ -552,9 +552,14 @@ impl Prepared {
     }
 }
 
-/// Lyrics → sung syllables, Latin script read as `lang` (Han characters have no lexicon here).
+/// Lyrics → sung syllables, Latin script read as `lang` (Han characters have no lexicon here;
+/// German reads through its lexicon, unpacked the first time German lyrics are read).
 pub fn read_lyrics(text: &str, lang: Lang) -> Vec<Syllable> {
-    lyrics_in(text, g2p(), &MandarinLexicon::new(), lang)
+    if lang == Lang::De || by_lang_tags(text, lang).iter().any(|(l, _)| *l == Lang::De) {
+        lyrics_in_with(text, g2p(), &MandarinLexicon::new(), crate::de_lexicon(), lang)
+    } else {
+        lyrics_in(text, g2p(), &MandarinLexicon::new(), lang)
+    }
 }
 
 /// The spoken lines and the last one-shot, for the editor to show. Each set of plans has a

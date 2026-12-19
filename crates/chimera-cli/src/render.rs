@@ -23,7 +23,8 @@ use chimera::phonetics::sing::{
 };
 use chimera::phonetics::songs::{DEMO_SONGS, DemoSong};
 use chimera::phonetics::mandarin::{MandarinLexicon, is_han};
-use chimera::phonetics::syllables::{Lang, lyrics_in, lyrics_to_syllables};
+use chimera::phonetics::german_lexicon::GermanLexicon;
+use chimera::phonetics::syllables::{Lang, lyrics_in, lyrics_in_with, lyrics_to_syllables};
 use chimera::phonetics::finnish;
 use chimera::phonetics::german;
 use chimera::phonetics::turkish;
@@ -63,12 +64,25 @@ pub fn zh() -> Result<MandarinLexicon, String> {
     Ok(l)
 }
 
+/// The German front end's lexicon (public/data/german.txt.gz, upstream PR #240).
+pub fn de() -> Result<GermanLexicon, String> {
+    let path = repo_path("public/data/german.txt.gz");
+    let gz = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(&gz[..]).read_to_string(&mut text).map_err(|e| format!("{path}: {e}"))?;
+    let mut l = GermanLexicon::new();
+    l.load(&text);
+    Ok(l)
+}
+
 /// Lyrics → syllables through every built-in front end, Latin script read as `lang` (the Mandarin
-/// lexicon only when needed).
+/// and German lexicons only when needed).
 pub fn sung_lyrics(text: &str, lang: Lang) -> Result<Vec<Syllable>, String> {
     let g = g2p()?;
     let lex = if text.chars().any(is_han) { zh()? } else { MandarinLexicon::new() };
-    Ok(lyrics_in(text, &g, &lex, lang))
+    let german = lang == Lang::De || text.to_lowercase().contains("{de}");
+    let de_lex = if german { de()? } else { GermanLexicon::new() };
+    Ok(lyrics_in_with(text, &g, &lex, &de_lex, lang))
 }
 
 /// A demo song's notes, each sung on the next of its syllables. Words that read as no syllables
@@ -284,13 +298,14 @@ pub fn finnish(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// German text through its spelling rules and the phrase planner.
+/// German text through its lexicon (its spelling rules for the words it can't read) and the
+/// phrase planner.
 /// `render german <out> ["Deutscher Text."] [body]`
 pub fn german(ctx: &Ctx, a: &[String]) -> Result<(), String> {
     let name = arg(a, 0, "out/german");
     let text = arg(a, 1, "Guten Morgen, wie geht es dir?");
     let body_name = arg(a, 2, "male");
-    let s = say_phrases(&german::to_phrases(text), body_name, false)?;
+    let s = say_phrases(&german::to_phrases_with(text, &de()?), body_name, false)?;
     println!("{}", s.shown);
     let file = wav_name(name);
     ctx.write_wav(&file, &s.out)?;

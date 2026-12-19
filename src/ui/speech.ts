@@ -5,7 +5,7 @@
 import { create } from "zustand";
 import { inPlugin } from "../audio/pluginBridge.ts";
 import type { BodyMix } from "../wasm/types.ts";
-import { EnglishG2P, MandarinLexicon, finnishPhrases, germanPhrases, turkishPhrases, type Lang, type Phrase } from "../wasm/engine.ts";
+import { EnglishG2P, GermanLexicon, MandarinLexicon, finnishPhrases, germanPhrases, turkishPhrases, type Lang, type Phrase } from "../wasm/engine.ts";
 import { tokenizeIpa } from "../wasm/engine.ts";
 import { planPhrases, type Plan, type Segment } from "../wasm/engine.ts";
 import { engine } from "../audio/AudioEngine.ts";
@@ -16,6 +16,8 @@ import { wordSpans, type WordSpan } from "./words.ts";
 export const g2p = new EnglishG2P();
 /** the Mandarin front end's lexicon, loaded when lyrics first have Han characters */
 export const zh = new MandarinLexicon();
+/** the German front end's lexicon, loaded when German is chosen (or tagged `{de}`) */
+export const de = new GermanLexicon();
 
 interface SpeechState {
   text: string;
@@ -98,7 +100,11 @@ export async function speakText(text: string, o: { ipa: boolean; lang?: Lang; bo
   if (o.ipa) phrases = ipaToPhrases(text);
   else if (o.lang === "tr") phrases = turkishPhrases(text);
   else if (o.lang === "fi") phrases = finnishPhrases(text);
-  else if (o.lang === "de") phrases = germanPhrases(text);
+  else if (o.lang === "de") {
+    // lexicon unavailable: the spelling rules read every word
+    await de.load().catch(() => {});
+    phrases = germanPhrases(text);
+  }
   else {
     try {
       await g2p.load();

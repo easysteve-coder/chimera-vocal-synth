@@ -10,7 +10,7 @@
 import { create } from "zustand";
 import { engine } from "../audio/AudioEngine.ts";
 import { inPlugin, setParam } from "../audio/pluginBridge.ts";
-import { g2p, zh } from "./speech.ts";
+import { de, g2p, zh } from "./speech.ts";
 import { hasHan, lyricsToSyllables, type Lang, type Syllable } from "../wasm/engine.ts";
 import { planSong, planNoteOn, planNoteOff, planMelisma } from "../wasm/engine.ts";
 import { DEFAULT_SOURCE, EXHALE_LABEL } from "../wasm/engine.ts";
@@ -146,7 +146,7 @@ export const useSing = create<SingState>((set, get) => ({
     }
     stopDemo();
     set({ lyrics: text, syllables: lyricsToSyllables(text, get().lang), cursor: 0 });
-    if (hasHan(text) && !zh.loaded) ensureDictionary();
+    if ((hasHan(text) && !zh.loaded) || (wantsGerman(get()) && !de.loaded)) ensureDictionary();
   },
   setLang: (lang) => {
     const s = get();
@@ -161,6 +161,7 @@ export const useSing = create<SingState>((set, get) => ({
     // the other language's opening words give way to this one's
     const lyrics = s.lyrics === DEFAULT_LYRICS_OF[s.lang] ? DEFAULT_LYRICS_OF[lang] : s.lyrics;
     set({ lang, lyrics, syllables: lyricsToSyllables(lyrics, lang), cursor: 0 });
+    if (lang === "de" && !de.loaded) ensureDictionary();
   },
   setCursor: (i) => {
     const index = Math.max(0, Math.min(i, Math.max(0, get().syllables.length - 1)));
@@ -227,9 +228,13 @@ useSing.subscribe((s, p) => {
   }
 });
 
+/** German lyrics, chosen or tagged (`{de}`), which read through the German lexicon once it loads. */
+const wantsGerman = (s: { lang: Lang; lyrics: string }): boolean => s.lang === "de" || /\{\s*de\s*\}/i.test(s.lyrics);
+
 /**
  * Load what the lyrics' front ends need (the pronouncing dictionary; the Mandarin lexicon when there
- * are Han characters), then re-read the lyrics with it (the cursor stays).
+ * are Han characters; the German lexicon when the words are German), then re-read the lyrics with
+ * it (the cursor stays).
  */
 export function ensureDictionary(): void {
   // in the plugin Rust reads the lyrics, with its own copy of the dictionary
@@ -237,6 +242,7 @@ export function ensureDictionary(): void {
   const needs: Promise<void>[] = [];
   if (!g2p.loaded) needs.push(g2p.load());
   if (!zh.loaded && hasHan(useSing.getState().lyrics)) needs.push(zh.load());
+  if (!de.loaded && wantsGerman(useSing.getState())) needs.push(de.load());
   if (!needs.length) return;
   // a failed load leaves the rest working (letter-to-sound rules for English)
   void Promise.allSettled(needs).then(() => {
@@ -503,6 +509,7 @@ export async function playTune(id: string, body: BodyMix, ready?: () => Promise<
       // letter-to-sound rules
     }
   if (hasHan(useSing.getState().lyrics)) await zh.load().catch(() => {});
+  if (wantsGerman(useSing.getState())) await de.load().catch(() => {});
   if (token !== demoToken) return false;
   const st = useSing.getState();
   // read again: the dictionary may have arrived since the words were typed
