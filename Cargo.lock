@@ -220,7 +220,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "chimera"
-version = "0.2.3-de3"
+version = "0.2.3-de4"
 dependencies = [
  "flate2",
  "libm",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "chimera-cli"
-version = "0.2.3-de3"
+version = "0.2.3-de4"
 dependencies = [
  "chimera",
  "flate2",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "chimera-plugin"
-version = "0.2.3-de3"
+version = "0.2.3-de4"
 dependencies = [
  "chimera",
  "clap-wrapper",
@@ -260,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "chimera-wasm"
-version = "0.2.3-de3"
+version = "0.2.3-de4"
 dependencies = [
  "chimera",
  "serde",
@@ -281,8 +281,6 @@ source = "git+https://github.com/micahrj/clap-sys.git?rev=25d7f53fdb6363ad63fbd8
 [[package]]
 name = "clap-wrapper"
 version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd1028157e0bb8ddb7b0f95269da629bb1b717e904752316ef7752b85c4bde82"
 dependencies = [
  "cc",
 ]

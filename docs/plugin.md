@@ -199,6 +199,17 @@ change the sound either, so whether the window is open makes no difference; a te
   (`initialize`) gets a fresh voice and an exact match. Clearing every DSP state in place, without
   allocating, is a larger engine change, deferred until someone hears a difference.
 
+## Sample rates
+
+The voice sounds the same at any rate a host runs it at: a held note's pitch, formants and level at
+44.1, 48, 88.2, 96, 176.4 and 192 kHz are within 2 cents, 1.5 % and 1 % of 48 kHz's, from a fresh
+instance and after `initialize` at another rate. Up to 100 kHz the voice runs at the host's rate, and
+the airway simulates at 88.2 or 96 kHz (`oversample_for`). Above it, simulating at the host's own
+rate put F2 6 % low, so the voice runs at half the host's rate and a 32-tap half-band interpolator
+(`src/rate.rs`) brings it up; the host is told its 32 samples of delay with the latency. Checks:
+`cargo test -p chimera-plugin --test sample_rates`, and for the AU itself, with its editor open,
+`crates/chimera-plugin/macos/au-rates.swift`.
+
 ## Lyrics and the transport
 
 Each note sings the next syllable, so the cursor has to line up with the song:
@@ -529,11 +540,16 @@ goes back to the first size.
   webview never draws in the window it's moved to. A view of ours watching for its window would need a
   class of ours, and bundles of one binary in one process can't all register the same class name. A
   panic from wry is also caught, so the worst case is an empty window.
-- **An AU's editor goes when the host uninitializes it (known limit).** clap-wrapper's `Cleanup` closes the
-  editor and leaves its empty view in the host's window, and nothing brings it back until the window is
-  closed and opened again. REAPER does this for a bounce, and when its sound device starts after the
-  editor has opened. The sound carries on. The fixes are a patched clap-wrapper, or a page that outlives
-  `gui.destroy` until its view leaves the window, which then has to take care not to call a host that's gone.
+- **An AU's editor outlives `Uninitialize`.** clap-wrapper's `Cleanup` closed the editor and left its
+  empty view in the host's window, with nothing to bring it back until the window was closed and opened
+  again: REAPER for a bounce, AVAudioEngine hosts (FIRSTofFIFTH) whenever the sound device changed its
+  rate. The vendored clap-wrapper (`vendor/clap-wrapper`, changes marked `CHIMERA:`) leaves it open, as
+  CLAP allows while a plugin isn't active; the view closes it when it leaves its window, the instance
+  when it goes. Check: `crates/chimera-plugin/macos/au-rates.swift`.
+- **A new sample rate under an initialized AU re-activates the plugin.** clap-wrapper lets a host set
+  the output format while initialized and kept the plugin running for the old rate: at twice the rate,
+  an octave up with its formants. It now deactivates and activates it at the new one, so `initialize`
+  rebuilds `Core`, as after `Uninitialize`, a new format and `Initialize`.
 - **The webview follows the host's view** through its autoresizing mask (wry fixes a child's size, so
   the editor changes the mask after building it). Nothing calls `set_bounds`: a host that resizes
   after the call returns would grow the webview twice. The zoom follows the view's real size too, read

@@ -94,11 +94,12 @@ out.push(
 const missing: string[] = [];
 const copyleft: string[] = [];
 for (const p of [...crates].map((id) => packages.get(id)!).sort((a, b) => a.name.localeCompare(b.name))) {
-  if (!p.source) continue; // this repository
+  // this repository's own crates; a patched copy of a crate in vendor/ is still someone else's
+  if (!p.source && !p.manifest_path.includes("/vendor/")) continue;
   const dir = dirname(p.manifest_path);
   let texts = licenceFiles(dir);
   // several crates of a git repository keep their licence at its root
-  if (!texts.length && p.source.startsWith("git+")) {
+  if (!texts.length && p.source?.startsWith("git+")) {
     for (let up = dirname(dir), i = 0; i < 3 && !texts.length; up = dirname(up), i++) texts = licenceFiles(up);
   }
   if (p.license && p.license.split(/ OR |\//).every((l) => /\bA?GPL/.test(l))) copyleft.push(`${p.name} ${p.version} (${p.license})`);

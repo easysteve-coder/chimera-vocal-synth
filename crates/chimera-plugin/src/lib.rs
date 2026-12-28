@@ -26,11 +26,13 @@ pub mod core;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod editor;
 pub mod http;
+pub mod rate;
 pub mod speech;
 
 use chimera::anatomy::human::{BodyMix, VoiceTrait};
 use chimera::engine::Engine;
 
+use self::rate::HostRate;
 use self::core::{BEND_RANGE, BEND_RANGE_MAX, BREATH_MAX, Core, Event, MIN_SAMPLE_RATE, Prepared, RING_PARAM_DEF, SETTINGS_VERSION, Settings, Shared, Transport, VoiceParams, artic_param_defs, default_tip};
 
 /// The pronouncing dictionary, parsed once (off the audio thread).
@@ -614,6 +616,8 @@ pub struct Chimera {
     shared: Arc<Shared>,
     /// None until active, and below [`MIN_SAMPLE_RATE`]
     core: Option<Core>,
+    /// the host's rate and the voice's (half the host's above 100 kHz)
+    rate: HostRate,
     mono: Vec<f32>,
 }
 
@@ -622,7 +626,7 @@ impl Default for Chimera {
         let shared = Arc::new(Shared::default());
         shared.callbacks_drive_tip.store(true, Ordering::Relaxed);
         let params = Arc::new(ChimeraParams::with_tip_pinned(shared.tip_pinned.clone()));
-        Self { params, shared, core: None, mono: Vec::new() }
+        Self { params, shared, core: None, rate: HostRate::new(48000.0, 0), mono: Vec::new() }
     }
 }
 
@@ -690,10 +694,10 @@ impl Plugin for Chimera {
 
     // Runs where the host activates or restores, with `process` held off by nih-plug's plugin lock.
     fn initialize(&mut self, _layout: &AudioIOLayout, config: &BufferConfig, context: &mut impl InitContext<Self>) -> bool {
-        let fs = config.sample_rate as f64;
-        self.core = rebuild(&self.params, &self.shared, self.params.voice(), fs);
+        self.rate = HostRate::new(config.sample_rate as f64, config.max_buffer_size as usize);
+        self.core = rebuild(&self.params, &self.shared, self.params.voice(), self.rate.voice_rate());
         match &self.core {
-            Some(core) => context.set_latency_samples(core.latency_samples()),
+            Some(core) => context.set_latency_samples(self.rate.latency(core.latency_samples())),
             None => nih_error!("CHIMERA needs a sample rate of at least {MIN_SAMPLE_RATE} Hz; it stays silent"),
         }
         self.mono = vec![0.0; config.max_buffer_size as usize];
@@ -704,6 +708,7 @@ impl Plugin for Chimera {
         if let Some(core) = self.core.as_mut() {
             core.reset();
         }
+        self.rate.reset();
     }
 
     fn process(&mut self, buffer: &mut Buffer, _aux: &mut AuxiliaryBuffers, context: &mut impl ProcessContext<Self>) -> ProcessStatus {
@@ -718,37 +723,33 @@ impl Plugin for Chimera {
             return ProcessStatus::KeepAlive;
         };
         let mono = &mut self.mono[..n];
+        let rate = &mut self.rate;
 
+        let mut rendered = 0;
         let ok = catch_unwind(AssertUnwindSafe(|| {
             let t = context.transport();
             let beats = t.pos_beats();
             let transport = Transport { playing: t.playing, position: beats.or_else(|| t.pos_samples().map(|s| s as f64)), samples_at: t.pos_samples(), beats, tempo: t.tempo, samples: n };
+            let transport = rate.transport(transport, n);
             core.begin_block(&params.voice(), transport, &shared);
             // Beatbox has latency and the other modes don't: nih-plug tells the host if this changed
-            context.set_latency_samples(core.latency_samples());
+            context.set_latency_samples(rate.latency(core.latency_samples()));
             // split the block at each event, so notes start on their sample
-            let mut at = 0;
-            while let Some(ev) = context.next_event() {
-                let t = (ev.timing() as usize).min(n);
-                if t > at {
-                    core.render(&mut mono[at..t]);
-                    at = t;
-                }
-                if let Some(e) = core_event(&ev) {
-                    core.event(e);
-                }
+            let voice = rate.render(core, mono, || context.next_event().map(|ev| (ev.timing() as usize, core_event(&ev))));
+            rendered = voice.len();
+            let finite = voice.iter().all(|x| x.is_finite());
+            if finite {
+                shared.feed_scope(voice);
             }
-            if at < n {
-                core.render(&mut mono[at..n]);
-            }
-            core.end_block(n, &shared);
+            core.end_block(rendered, &shared);
             if let Some(body) = core.wants_voice() {
                 context.execute_background(Task::Voice(body));
             }
+            finite
         }));
         // a panic, or a non-finite sample (an unstable airway): silence, for good, rather than
         // sending NaN into the host's mix bus
-        if ok.is_err() || !mono.iter().all(|x| x.is_finite()) {
+        if !matches!(ok, Ok(true)) || !mono.iter().all(|x| x.is_finite()) {
             shared.faulted.store(true, Ordering::Relaxed);
             for ch in out.iter_mut() {
                 ch.fill(0.0);
@@ -756,14 +757,13 @@ impl Plugin for Chimera {
             return ProcessStatus::KeepAlive;
         }
 
-        shared.feed_scope(mono);
         for x in mono.iter_mut() {
             *x *= util::db_to_gain_fast(params.gain.smoothed.next());
         }
         for ch in out.iter_mut() {
             ch.copy_from_slice(mono);
         }
-        shared.note_load(started.elapsed().as_nanos() as u64, n);
+        shared.note_load(started.elapsed().as_nanos() as u64, rendered);
         ProcessStatus::KeepAlive
     }
 }
